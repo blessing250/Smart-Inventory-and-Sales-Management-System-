@@ -6,8 +6,8 @@ import { formatRwf } from '@/shared/finance/currency';
 import { fixedInput } from '@/shared/finance/native-display';
 
 type Case = {
-  event: string; item: string; kind: 'damage' | 'shortage'; shipment_reference: string; receipt: string;
-  product_name: string; supplier: string; purchase: string; currency: string; explanation: string;
+  event: string; item: string; kind: 'damage' | 'shortage'; shipment_no: string; shipment_reference: string; receipt: string;
+  product_name: string; supplier: string; purchase: string; purchase_no: string; currency: string; explanation: string;
   ordered: number; expected: number; usable: number; damaged: number; missing: number; exposure: number; remaining: number; held: number;
   remainingWithClosure: number | null;
   claim?: { id: string; reference: string; claimant: string; claimed_rwf: number; accepted_rwf: number | null };
@@ -63,7 +63,7 @@ function CaseForm({ row, accounts, busy, submit }: { row: Case; accounts: Accoun
   }
   return <section className="space-y-3 rounded-lg bg-white p-5 shadow dark:bg-gray-800">
     <h2 className="font-semibold">{row.product_name} · {row.kind === 'damage' ? 'Damage' : 'Shortage'}</h2>
-    <p>{row.shipment_reference} · Receipt {row.receipt} · {row.supplier} · Purchase {row.purchase.slice(0, 8)} ({row.currency})</p>
+    <p>{row.shipment_no} · Tracking {row.shipment_reference} · Receipt {row.receipt} · {row.supplier} · Purchase {row.purchase_no} ({row.currency})</p>
     <p className="text-sm">Ordered {row.ordered} · Manifest expected {row.expected} · Usable {row.usable} · Damaged {row.damaged} · Missing {row.missing} · Held {row.held}</p>
     <p>{row.explanation}</p>
     <p>Recorded exposure {formatRwf(row.exposure)} · Unresolved {formatRwf(row.remaining)}</p>

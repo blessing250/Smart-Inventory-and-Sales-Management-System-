@@ -13,3 +13,11 @@ export const product = z.object({
   purchase_price: money, selling_price: money, quantity: nonnegativeQuantity,
   minimum_quantity: nonnegativeQuantity, supplier: z.string().trim().max(200),
 });
+export const productCostCorrection = z.object({
+  unit_cost: money,
+  reason: z.string().trim().min(5).max(500),
+  expected_quantity: nonnegativeQuantity,
+  expected_unit_cost: money,
+  expected_stock_value: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+});
+export type ProductCostCorrectionInput = z.infer<typeof productCostCorrection>;

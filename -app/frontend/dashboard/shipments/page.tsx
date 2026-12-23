@@ -9,10 +9,10 @@ import type { Purchase, PurchaseItem, Product } from '@/shared/types/inventory';
 type Reconciliation = { item_id: string; usable: number; damaged: number; missing: number; explanation: string;
   supplier_cost: number; damaged_supplier_cost: number; allocated_expense: number; capitalized_expense: number };
 type Shipment = {
-  id: string; reference: string; agent: string; status: string; expenses: number; landed_cost: number;
+  id: string; shipment_no: string; reference: string; agent: string; status: string; expenses: number; landed_cost: number;
   charges: { kind: string; amount: number }[];
   manifest?: { origin: string; destination: string; expected_date: string; notes: string; expected_expenses: number; allocation: string | null };
-  lines: { purchase_item_id: string; product_name: string; supplier_name: string; expected: number;
+  lines: { purchase_item_id: string; purchase_id: string; purchase_no: string; product_name: string; supplier_name: string; expected: number;
     usable: number; damaged: number; missing: number; outstanding: number }[];
   events: { id: string; reference: string; actor_name: string; recorded_at: string; lines: Reconciliation[] }[];
 };
@@ -48,6 +48,7 @@ export default function ShipmentsPage() {
   const [data, setData] = useState<Awaited<ReturnType<typeof load>>>();
   const [working, setWorking] = useState(false);
   const [message, setMessage] = useState('');
+  const [query, setQuery] = useState('');
   const receiptKeys = useRef(new Map<string, { payload: string; reference: string }>());
   useEffect(() => { load().then(setData).catch(error => setMessage(error.message)); }, []);
 
@@ -68,9 +69,11 @@ export default function ShipmentsPage() {
   }
 
   const lines = data?.orders.flatMap(order => order.items
-    .map(item => ({ ...item, supplier: order.supplier_name,
+    .map(item => ({ ...item, purchase_no: order.purchase_no, supplier: order.supplier_name,
       available: item.quantity - item.received_quantity - item.damaged_quantity - item.reserved_quantity - item.closed_quantity }))
     .filter(item => item.available > 0)) ?? [];
+  const visibleShipments = data?.shipments.filter(row =>
+    `${row.shipment_no} ${row.reference} ${row.agent} ${row.status}`.toLowerCase().includes(query.trim().toLowerCase())) ?? [];
 
   function receive(event: FormEvent<HTMLFormElement>, id: string) {
     event.preventDefault();
@@ -140,7 +143,7 @@ export default function ShipmentsPage() {
         <fieldset className="space-y-2">
           <legend className="font-medium">Purchase quantities to reserve</legend>
           {lines.map(item => <label className="block" key={item.id}>
-            {data?.products.find(product => product.id === item.product_id)?.name} · {item.supplier} · PO {item.purchase_id.slice(0, 8)} · {item.available} unreserved
+            {data?.products.find(product => product.id === item.product_id)?.name} · {item.supplier} · PO {item.purchase_no} · {item.available} unreserved
             <input name={item.id} type="number" min={0} max={item.available} className={input} />
           </label>)}
           {!lines.length && <p>No unreserved purchase quantities. Add a purchase order to plan a shipment.</p>}
@@ -148,9 +151,13 @@ export default function ShipmentsPage() {
         <button disabled={working || !lines.length} className={button}>Create manifest</button>
       </form>
       {data?.shipments.length === 0 && <p>No shipments recorded.</p>}
-      {data?.shipments.map(row => (
+      {!!data?.shipments.length && <label className="block">Search shipments<input type="search" value={query} onChange={event => setQuery(event.target.value)}
+        className={input} placeholder="Shipment number, tracking reference, agent or status" /></label>}
+      {!!data?.shipments.length && visibleShipments.length === 0 && <p>No shipments match this search.</p>}
+      {visibleShipments.map(row => (
         <section key={row.id} className={card}>
-          <h2 className="font-semibold">{row.reference} · {row.status}</h2>
+          <h2 className="font-semibold">{row.shipment_no} · {row.status}</h2>
+          <p>Tracking reference: {row.reference}</p>
           <p>{row.agent}</p>
           {row.manifest && <>
             <p>{[row.manifest.origin, row.manifest.destination].filter(Boolean).join(' → ')}
@@ -202,7 +209,7 @@ export default function ShipmentsPage() {
                 <legend className="font-medium">Confirmed quantities</legend>
                 {lines.map(item => (
                   <label className="block" key={item.id}>
-                    {data.products.find(product => product.id === item.product_id)?.name} · {item.supplier} · {item.available} unreserved
+                    {data?.products.find(product => product.id === item.product_id)?.name} · {item.supplier} · {item.available} unreserved
                     <input name={item.id} type="number" min={0} max={item.available} className={input} />
                   </label>
                 ))}

@@ -1,10 +1,8 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import bcrypt from 'bcryptjs';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { openBusinessDatabase } from '../database/business-db';
+import { afterAll, beforeEach, expect, test, vi } from 'vitest';
+import { createPostgresTestDatabase, resetPostgresTestDatabase } from '../database/postgres-test-fixture';
+import { PostgresDatabase } from '../database/postgres-db';
 import { DataStore } from '../database/data-store';
 import { ownerSessionStamp, validOwnerSession } from './owner-session';
 import { completePasswordReset, recoveryRateLimit, requestPasswordReset, verifyPasswordReset } from './password-recovery';
@@ -14,22 +12,19 @@ const email = 'fixture@example.test';
 const oldPassword = 'fixture-previous-password';
 const password = 'fixture-replacement-password';
 const origin = 'https://bizflow.example.test';
-let dir: string;
-let database: ReturnType<typeof openBusinessDatabase>;
+let database: PostgresDatabase;
+let fixture: PostgresDatabase | undefined;
 let store: DataStore;
 let ownerId: string;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'bizflow-recovery-'));
-  database = openBusinessDatabase(join(dir, 'fixture.sqlite'));
+  database = fixture ??= createPostgresTestDatabase();
+  resetPostgresTestDatabase(database);
   store = new DataStore(() => database);
   ownerId = store.provisionOwner('Fixture', email, oldPassword);
 });
 
-afterEach(() => {
-  database.close();
-  rmSync(dir, { recursive: true, maxRetries: 5 });
-});
+afterAll(() => fixture?.close());
 
 function mailbox() {
   const deliver = vi.fn<(recipient: string, link: string) => Promise<void>>().mockResolvedValue(undefined);
@@ -67,7 +62,7 @@ test('failed delivery removes the unusable token and reports a sanitized error',
   expect(database.prepare('SELECT * FROM password_resets').all()).toEqual([]);
 });
 
-test('reset commits once, revokes the old session and preserves business data across reopen', async () => {
+test('reset commits once, revokes the old session and preserves business data across connections', async () => {
   const prior = store.getUserById(ownerId)!;
   const stamp = ownerSessionStamp(prior);
   expect(validOwnerSession(prior, stamp)).toBe(true);
@@ -80,7 +75,7 @@ test('reset commits once, revokes the old session and preserves business data ac
     completePasswordReset(store, token(), email, password),
   ])).toEqual(expect.arrayContaining([true, false]));
   expect(await completePasswordReset(store, token(), email, password)).toBe(false);
-  const reopened = openBusinessDatabase(join(dir, 'fixture.sqlite'));
+  const reopened = createPostgresTestDatabase();
   try {
     const saved = new DataStore(() => reopened);
     const owner = saved.getUserById(ownerId)!;

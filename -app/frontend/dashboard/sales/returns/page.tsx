@@ -6,7 +6,7 @@ import { formatRwf } from '@/shared/finance/currency';
 import type { Sale, SaleItem } from '@/shared/types/inventory';
 
 type Order = Sale & { balance: number; items: (SaleItem & { name: string; returned: number })[] };
-type Return = { id: string; name: string; quantity: number; refund: number; reason: string };
+type Return = { id: string; sale_no: string; name: string; quantity: number; refund: number; reason: string };
 type Accounts = { id: string; name: string; currency: string; active: number }[];
 const field = 'block w-full rounded border p-2 dark:bg-gray-800';
 
@@ -58,7 +58,7 @@ export default function ReturnsPage() {
       <section className="space-y-3 rounded-lg bg-white p-5 shadow dark:bg-gray-800">
         <label>Sale<select className={field} value={selected} onChange={event => setSelected(event.target.value)}>
           <option value="">Choose a sale</option>
-          {data?.sales.map(row => <option key={row.id} value={row.id}>{row.customer_name || 'Walk-in'} · {row.id.slice(0, 8)} · {formatRwf(row.total_amount)}</option>)}
+          {data?.sales.map(row => <option key={row.id} value={row.id}>{row.customer_name || 'Walk-in'} · {row.sale_no} · {formatRwf(row.total_amount)}</option>)}
         </select></label>
         {sale && <p>Current outstanding balance {formatRwf(sale.balance)}</p>}
         {sale && !items.length && <p>All items in this sale have been returned.</p>}
@@ -76,7 +76,7 @@ export default function ReturnsPage() {
       <section className="rounded-lg bg-white p-5 shadow dark:bg-gray-800">
         <h2 className="font-semibold">Return history</h2>
         {data?.returns.length === 0 && <p>No returns recorded.</p>}
-        <ul>{data?.returns.map(row => <li className="border-b p-2" key={row.id}>{row.quantity} × {row.name} · {row.reason} · Refund {formatRwf(row.refund)}</li>)}</ul>
+        <ul>{data?.returns.map(row => <li className="border-b p-2" key={row.id}>{row.sale_no} · {row.quantity} × {row.name} · {row.reason} · Refund {formatRwf(row.refund)}</li>)}</ul>
       </section>
     </main>
   );

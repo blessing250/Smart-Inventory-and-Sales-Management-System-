@@ -1,8 +1,8 @@
 import { createHash, randomUUID as id } from 'node:crypto';
-import type { SQLInputValue } from 'node:sqlite';
 import bcrypt from 'bcryptjs';
-import type { Payment, Product, Purchase, PurchaseItem, Sale, SaleItem, StockMovement, User } from '../../shared/types/inventory';
+import type { Payment, Product, ProductCostCorrection, Purchase, PurchaseItem, Sale, SaleItem, StockMovement, User } from '../../shared/types/inventory';
 import { connectBusinessDatabase, transaction, type BusinessDatabase } from './business-db';
+import type { SqlParameter } from './postgres-db';
 import { allocateCost, roundedShare } from '../../shared/finance/costing';
 import type { ShipmentEvent, ShipmentManifest } from '../../shared/validation/shipment-input';
 import type { Preferences } from '../../shared/types/preferences';
@@ -14,7 +14,9 @@ import type { HistoryQuery } from '../../shared/validation/history-input';
 import { saleBalanceSql } from './sale-balance-sql';
 import { expenseInput, type ExpenseInput, type ExpenseFilters } from '../../shared/validation/expense-input';
 import { importedProduct, type ProductImport } from '../../shared/validation/product-import';
+import type { ProductCostCorrectionInput } from '../../shared/validation/business-input';
 import { expenseReceiptUpload, type ExpenseReceiptUpload } from '../../shared/validation/expense-receipt';
+import type { ReconciliationCommand } from '../../shared/validation/reconciliation-input';
 
 type Discrepancy = { event: string; item: string; kind: 'damage' | 'shortage' };
 export type ClaimCommand = (Discrepancy & { action: 'claim'; reference: string; notes: string; claimant: string;
@@ -35,8 +37,10 @@ const sum = <T>(rows: T[], value: (row: T) => number) => rows.reduce((total, row
 type ProductInput = Omit<Product, 'id' | 'created_at'>;
 type Line = { product_id: string; quantity: number };
 type SaleLine = Line & { price?: number; unit_discount?: number };
-type PaymentInput = Omit<Payment, 'id' | 'payment_date' | 'reference_number' | 'reversed'> & { reference_number?: string; account?: string };
-type CheckoutPayment = Pick<PaymentInput, 'amount' | 'method' | 'reference_number' | 'account'>;
+type BusinessNumberPrefix = 'PAY' | 'SAL' | 'PUR' | 'SHP' | 'EXP' | 'CUS' | 'SUP';
+type PaymentInput = Omit<Payment, 'id' | 'payment_date' | 'payment_no' | 'provider_reference' | 'reference_number' | 'reversed'> &
+  { reference_number?: string; provider_reference?: string | null; account?: string };
+type CheckoutPayment = Pick<PaymentInput, 'amount' | 'method' | 'reference_number' | 'provider_reference' | 'account'>;
 type FinanceEntry = {
   kind: 'expense' | 'transfer' | 'opening' | 'supplier_payment' | 'shipment_payment' | 'exchange';
   amount: number; reference: string; account: string; destination?: string; category?: string; purchase?: string; shipment?: string;
@@ -44,16 +48,47 @@ type FinanceEntry = {
   expense_details?: string; expense_request?: string;
 };
 type Account = { id: string; name: string; kind: string; currency: Currency; active: number };
+type ReconciliationLedgerEvent = {
+  id: string; source_type: string; source_id: string; recorded_at: string;
+  reference: string; description: string; signed_amount: number;
+};
+type ReconciliationEntry = {
+  id: string; reconciliation_id: string; entry_type: 'system' | 'statement'; source_type: string | null;
+  source_id: string | null; recorded_at: string; reference: string; description: string;
+  signed_amount: number; status: 'unmatched' | 'matched' | 'missing'; matched_entry_id: string | null;
+  notes: string; actor_id: string; created_at: string;
+};
+type ReconciliationRow = {
+  id: string; account_id: string; account_name: string; currency: Currency;
+  period_start: string; period_end: string; opening_balance: number; system_balance: number;
+  actual_balance: number; difference: number; status: 'open' | 'completed' | 'adjusted';
+  actor_id: string; actor_name: string; completed_by: string | null; completed_by_name: string | null;
+  created_at: string; completed_at: string | null; adjustment_id: string | null;
+  adjustment_direction: 'inflow' | 'outflow' | null; adjustment_amount_minor: number | null;
+  adjustment_amount_rwf: number | null; adjustment_rate_micros: number | null;
+  adjustment_reference: string | null; adjustment_reason: string | null; adjustment_actor_id: string | null;
+  adjustment_recorded_at: string | null; entries: ReconciliationEntry[];
+};
+type ReconciliationSummary = Omit<ReconciliationRow, 'entries'>;
 export class BusinessError extends Error {}
 
 export class DataStore {
   constructor(private readonly connect: () => BusinessDatabase) {}
 
   private get db() { return this.connect(); }
-  private all<T>(sql: string, ...params: SQLInputValue[]) { return this.db.prepare(sql).all(...params) as T[]; }
-  private one<T>(sql: string, ...params: SQLInputValue[]) { return this.db.prepare(sql).get(...params) as T | undefined; }
-  private run(sql: string, ...params: SQLInputValue[]) { this.db.prepare(sql).run(...params); }
+  private all<T>(sql: string, ...params: SqlParameter[]) { return this.db.prepare(sql).all(...params) as T[]; }
+  private one<T>(sql: string, ...params: SqlParameter[]) { return this.db.prepare(sql).get(...params) as T | undefined; }
+  private run(sql: string, ...params: SqlParameter[]) { this.db.prepare(sql).run(...params); }
   private write<T>(work: () => T) { return transaction(this.db, work); }
+
+  private nextBusinessNumber(prefix: BusinessNumberPrefix, timestamp = now()) {
+    const periodYear = prefix === 'CUS' || prefix === 'SUP' ? 0 : Number(date(timestamp).slice(0, 4));
+    const row = this.one<{ sequence: number | string }>(
+      'SELECT next_business_reference(?, ?) AS sequence', prefix, periodYear);
+    const sequence = Number(row?.sequence);
+    if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error('Unable to allocate a business reference number.');
+    return `${prefix}${periodYear ? `-${String(periodYear).padStart(4, '0')}` : ''}-${String(sequence).padStart(5, '0')}`;
+  }
 
   private audit(actor: string, action: string, entity: string) {
     this.run('INSERT INTO audit_log VALUES (?, ?, ?, ?, ?)', id(), actor, action, entity, now());
@@ -134,7 +169,7 @@ export class DataStore {
   }
 
   getContactDirectory() {
-    return this.all<{ id: string; kind: string; name: string; phone: string; email: string; location: string }>(
+    return this.all<{ id: string; contact_no: string | null; kind: string; name: string; phone: string; email: string; location: string }>(
       'SELECT * FROM contacts ORDER BY kind, name');
   }
 
@@ -158,11 +193,14 @@ export class DataStore {
         ? this.all<{ id: string }>('SELECT id FROM contacts WHERE kind = ? AND name = ?', input.kind, input.name) : [];
       if (matches.length > 1) throw new BusinessError('Choose a contact by its ID.');
       const key = input.id ?? matches[0]?.id ?? id();
-      this.run(`INSERT INTO contacts VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id)
+      const current = this.one<{ contact_no: string | null }>('SELECT contact_no FROM contacts WHERE id = ?', key);
+      const contactNo = current?.contact_no ??
+        (input.kind === 'Customer' ? this.nextBusinessNumber('CUS') : input.kind === 'Supplier' ? this.nextBusinessNumber('SUP') : null);
+      this.run(`INSERT INTO contacts (id,kind,name,phone,email,location,contact_no) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id)
         DO UPDATE SET name = excluded.name, phone = excluded.phone, email = excluded.email, location = excluded.location`,
-      key, input.kind, input.name, input.phone, input.email, input.location);
+      key, input.kind, input.name, input.phone, input.email, input.location, contactNo);
       this.audit(actor, 'contact.saved', key);
-      return { id: key };
+      return { id: key, contact_no: contactNo };
     });
   }
 
@@ -173,10 +211,10 @@ export class DataStore {
   }
 
   getUnlinkedContacts() {
-    return this.all<{ id: string; kind: 'sale' | 'purchase' | 'order'; name: string; recorded_at: string }>(`
-      SELECT id, 'sale' AS kind, customer_name AS name, sale_date AS recorded_at FROM sales WHERE customer_id IS NULL AND customer_name IS NOT NULL
-      UNION ALL SELECT id, 'purchase', supplier_name, purchase_date FROM purchases WHERE supplier_id IS NULL
-      UNION ALL SELECT id, 'order', customer_name, created_at FROM online_orders WHERE customer_id IS NULL
+    return this.all<{ id: string; reference: string; kind: 'sale' | 'purchase' | 'order'; name: string; recorded_at: string }>(`
+      SELECT id, sale_no AS reference, 'sale' AS kind, customer_name AS name, sale_date AS recorded_at FROM sales WHERE customer_id IS NULL AND customer_name IS NOT NULL
+      UNION ALL SELECT id, purchase_no, 'purchase', supplier_name, purchase_date FROM purchases WHERE supplier_id IS NULL
+      UNION ALL SELECT id, 'Online order', 'order', customer_name, created_at FROM online_orders WHERE customer_id IS NULL
       ORDER BY recorded_at DESC`);
   }
 
@@ -315,6 +353,57 @@ export class DataStore {
     });
   }
 
+  private productCostCorrection(id: string) {
+    return this.one<ProductCostCorrection>(`SELECT c.*,u.name AS actor_name
+      FROM product_cost_corrections c JOIN users u ON u.id = c.actor_id WHERE c.id = ?`, id)!;
+  }
+
+  getProductCostCorrections(key: string) {
+    this.product(key);
+    return this.all<ProductCostCorrection>(`SELECT c.*,u.name AS actor_name
+      FROM product_cost_corrections c JOIN users u ON u.id = c.actor_id
+      WHERE c.product_id = ? ORDER BY c.recorded_at DESC,c.id DESC`, key);
+  }
+
+  correctProductUnitCost(key: string, input: ProductCostCorrectionInput, actor: string) {
+    return this.write(() => {
+      const product = this.product(key);
+      const reason = input.reason.trim();
+      if (product.quantity !== input.expected_quantity || product.purchase_price !== input.expected_unit_cost ||
+        (product.stock_value ?? 0) !== input.expected_stock_value) {
+        throw new BusinessError('Stock or unit cost changed. Reload this product and retry the correction.');
+      }
+      if (!Number.isSafeInteger(input.unit_cost) || input.unit_cost < 0 || input.unit_cost > 1_000_000_000) {
+        throw new BusinessError('Enter a valid non-negative unit cost.');
+      }
+      if (reason.length < 5 || reason.length > 500) throw new BusinessError('Enter a reason of 5 to 500 characters.');
+
+      const oldStockValue = product.stock_value ?? 0;
+      const newStockValue = product.quantity * input.unit_cost;
+      if (!Number.isSafeInteger(oldStockValue) || !Number.isSafeInteger(newStockValue)) {
+        throw new BusinessError('The corrected inventory value is outside the supported range.');
+      }
+      if (input.unit_cost === product.purchase_price && oldStockValue === newStockValue) {
+        throw new BusinessError('Enter a different unit cost or inventory valuation.');
+      }
+
+      const correctionId = id();
+      const recordedAt = now();
+      this.run(`INSERT INTO product_cost_corrections
+        (id,product_id,quantity_at_correction,old_unit_cost,new_unit_cost,old_stock_value,new_stock_value,value_delta,reason,actor_id,recorded_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      correctionId, product.id, product.quantity, product.purchase_price, input.unit_cost, oldStockValue,
+      newStockValue, newStockValue - oldStockValue, reason, actor, recordedAt);
+      this.run('UPDATE products SET purchase_price = ?, stock_value = ? WHERE id = ?',
+        input.unit_cost, newStockValue, product.id);
+      this.audit(actor, 'product.unit_cost_corrected', correctionId);
+      return {
+        product: this.product(key),
+        correction: this.productCostCorrection(correctionId),
+      };
+    });
+  }
+
   deleteProduct(key: string, actor: string) {
     return this.write(() => {
       const product = this.getProductById(key);
@@ -398,20 +487,21 @@ export class DataStore {
       }
       const key = id();
       const time = now();
+      const purchaseNo = this.nextBusinessNumber('PUR', time);
       const divisor = currency === 'RWF' ? 1000000 : 100000000;
       const costs = items.map(line => roundedShare(line.quantity * line.unit_cost, rate, divisor));
       const total = sum(costs, cost => cost);
       if (!Number.isSafeInteger(total) || total > 1000000000000) throw new BusinessError('Purchase total exceeds the supported RWF range.');
       const name = contact ? this.contactName(contact, 'Supplier') : supplier;
-      this.run(`INSERT INTO purchases (id, supplier_name, total_amount, purchase_date, created_at, actor_id, currency, rate_micros, invoice_reference, supplier_id,request_key,request_payload)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, key, name, total, time, time, actor, currency, rate, invoice, contact ?? null, requestKey ?? null, requestKey ? payload : null);
+      this.run(`INSERT INTO purchases (id, supplier_name, total_amount, purchase_date, created_at, actor_id, currency, rate_micros, invoice_reference, supplier_id,request_key,request_payload,purchase_no)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, key, name, total, time, time, actor, currency, rate, invoice, contact ?? null, requestKey ?? null, requestKey ? payload : null, purchaseNo);
       for (const [index, line] of items.entries()) {
         this.product(line.product_id);
         this.run('INSERT INTO purchase_items VALUES (?, ?, ?, ?, ?, ?, ?)', id(), key, line.product_id,
           line.quantity, roundedShare(costs[index], 1, line.quantity), costs[index], line.unit_cost);
       }
       this.audit(actor, 'purchase.created', key);
-      return { id: key, supplier_name: name, total_amount: total, purchase_date: time, created_at: time };
+      return { id: key, purchase_no: purchaseNo, supplier_name: name, total_amount: total, purchase_date: time, created_at: time };
     });
   }
 
@@ -442,7 +532,7 @@ export class DataStore {
   }
 
   getShipments() {
-    return this.all<{ id: string; reference: string; agent: string; status: string; expenses: number; paid: number; landed_cost: number; created_at: string }>(`SELECT s.*,
+    return this.all<{ id: string; shipment_no: string; reference: string; agent: string; status: string; expenses: number; paid: number; landed_cost: number; created_at: string }>(`SELECT s.*,
       (SELECT COALESCE(SUM(amount), 0) FROM shipment_expenses WHERE shipment_id = s.id) AS expenses,
       (SELECT COALESCE(SUM(amount), 0) FROM money_transactions m WHERE shipment_id = s.id
         AND NOT EXISTS (SELECT 1 FROM money_reversals WHERE transaction_id = m.id)) AS paid,
@@ -456,8 +546,8 @@ export class DataStore {
           FROM shipment_receipt_items r JOIN stock_movements m ON m.id = r.movement_id WHERE r.shipment_id = ?`, shipment.id),
       manifest: this.one<Omit<ShipmentManifest, 'lines'> & { allocation: string | null }>(
         'SELECT * FROM shipment_manifests WHERE shipment_id = ?', shipment.id),
-      lines: this.all<ManifestProgress & { purchase_id: string; product_name: string; supplier_name: string }>(
-        `SELECT m.*, i.purchase_id, p.name AS product_name, o.supplier_name FROM shipment_manifest_progress m
+      lines: this.all<ManifestProgress & { purchase_id: string; purchase_no: string; product_name: string; supplier_name: string }>(
+        `SELECT m.*, i.purchase_id, o.purchase_no, p.name AS product_name, o.supplier_name FROM shipment_manifest_progress m
           JOIN purchase_items i ON i.id = m.purchase_item_id JOIN products p ON p.id = i.product_id
           JOIN purchases o ON o.id = i.purchase_id WHERE m.shipment_id = ? ORDER BY m.purchase_item_id`, shipment.id),
       events: this.all<{ id: string; reference: string; recorded_at: string; actor_name: string }>(
@@ -473,7 +563,10 @@ export class DataStore {
     return this.write(() => {
       const key = id();
       if (this.one('SELECT id FROM shipments WHERE reference = ?', reference)) throw new BusinessError('Shipment reference already exists.');
-      this.run("INSERT INTO shipments VALUES (?, ?, ?, 'Planned', ?, ?)", key, reference, agent, now(), actor);
+      const time = now();
+      const shipmentNo = this.nextBusinessNumber('SHP', time);
+      this.run(`INSERT INTO shipments (id,reference,agent,status,created_at,actor_id,shipment_no)
+        VALUES (?, ?, ?, 'Planned', ?, ?, ?)`, key, reference, agent, time, actor, shipmentNo);
       if (manifest) {
         this.run('INSERT INTO shipment_manifests VALUES (?, ?, ?, ?, ?, ?, NULL)',
           key, manifest.origin, manifest.destination, manifest.expected_date, manifest.notes, manifest.expected_expenses);
@@ -484,7 +577,7 @@ export class DataStore {
         }
       }
       this.audit(actor, 'shipment.created', key);
-      return { id: key };
+      return { id: key, shipment_no: shipmentNo };
     });
   }
 
@@ -604,8 +697,8 @@ export class DataStore {
       COALESCE(SUM(r.refund),0) AS refunded FROM sale_returns r JOIN sale_items i ON i.id = r.sale_item_id WHERE i.sale_id = ?`, key)!;
     return { ...sale, ...credits, balance: this.saleBalance(key), items: this.all<SaleItem & { name: string }>(
       'SELECT i.*, p.name FROM sale_items i JOIN products p ON p.id = i.product_id WHERE sale_id = ?', key),
-      payments: this.all<{ method: string; reference_number: string; amount: number; name: string }>(
-        `SELECT p.method,p.reference_number,p.amount,a.name FROM payments p JOIN money_transactions m ON m.payment_id = p.id
+      payments: this.all<{ method: string; payment_no: string; provider_reference: string | null; reference_number: string; amount: number; name: string }>(
+        `SELECT p.method,p.payment_no,p.provider_reference,p.reference_number,p.amount,a.name FROM payments p JOIN money_transactions m ON m.payment_id = p.id
         JOIN accounts a ON a.id = m.to_account WHERE p.sale_id = ?
         AND NOT EXISTS (SELECT 1 FROM money_reversals r WHERE r.transaction_id = m.id)
         ORDER BY p.payment_date,p.id`, key) };
@@ -631,6 +724,7 @@ export class DataStore {
     actor: string, paid: number | undefined, channel: string, contact?: string, payments?: CheckoutPayment[]) {
       const key = id();
       const time = now();
+      const saleNo = this.nextBusinessNumber('SAL', time);
       const priced = items.map(line => {
         const price = (line.price ?? this.product(line.product_id).selling_price) - (line.unit_discount ?? 0);
         if (price < 0) throw new BusinessError('A discount cannot exceed the unit price.');
@@ -640,8 +734,8 @@ export class DataStore {
       const payment = payments ? sum(payments, row => row.amount) : paid ?? (method === 'Credit' ? 0 : total);
       if (!Number.isSafeInteger(total) || payment > total || (!payments && method === 'Credit' && payment > 0)) throw new BusinessError('Invalid initial payment.');
       if (total > payment && !customer?.trim()) throw new BusinessError('A customer name is required for an unpaid sale.');
-    this.run('INSERT INTO sales (id, customer_name, total_amount, payment_method, sale_date, created_at, actor_id, channel, customer_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      key, customer, total, method, time, time, actor, channel, contact ?? null);
+    this.run('INSERT INTO sales (id, customer_name, total_amount, payment_method, sale_date, created_at, actor_id, channel, customer_id, sale_no) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      key, customer, total, method, time, time, actor, channel, contact ?? null, saleNo);
       for (const line of priced) {
         const product = this.product(line.product_id);
         const item = id();
@@ -654,7 +748,7 @@ export class DataStore {
       const postings = payments ?? (payment ? [{ amount: payment, method }] : []);
       for (const posting of postings) this.recordPayment({ ...posting, sale_id: key, status: 'Paid' }, actor);
       this.audit(actor, 'sale.completed', key);
-      return { id: key, customer_name: customer, total_amount: total, payment_method: method, sale_date: time, created_at: time, channel };
+      return { id: key, sale_no: saleNo, customer_name: customer, total_amount: total, payment_method: method, sale_date: time, created_at: time, channel };
   }
 
   getOnlineOrders() {
@@ -671,9 +765,9 @@ export class DataStore {
   }
 
   getReturns() {
-    return this.all<{ id: string; sale_id: string; sale_item_id: string; recorded_at: string; reason: string;
+    return this.all<{ id: string; sale_id: string; sale_no: string; sale_item_id: string; recorded_at: string; reason: string;
       quantity: number; revenue_credit: number; cost_credit: number; refund: number; channel: string;
-      product_id: string; name: string }>(`SELECT r.*, i.sale_id, i.product_id, p.name, s.channel FROM sale_returns r
+      product_id: string; name: string }>(`SELECT r.*, i.sale_id, s.sale_no, i.product_id, p.name, s.channel FROM sale_returns r
       JOIN sale_items i ON i.id = r.sale_item_id JOIN products p ON p.id = i.product_id
       JOIN sales s ON s.id = i.sale_id ORDER BY r.recorded_at DESC`);
   }
@@ -751,15 +845,23 @@ export class DataStore {
   private recordPayment(input: PaymentInput, actor: string) {
     const sale = this.one<Sale>('SELECT * FROM sales WHERE id = ?', input.sale_id);
     if (!sale) throw new BusinessError('Sale was not found.');
-    const payment = { ...input, id: id(), reference_number: input.reference_number || id(), payment_date: now() };
+    const providerReference = input.provider_reference?.trim() || input.reference_number?.trim() || null;
+    if (input.provider_reference?.trim() && input.reference_number?.trim() && input.provider_reference.trim() !== input.reference_number.trim()) {
+      throw new BusinessError('Enter one provider transaction reference.');
+    }
+    const paymentDate = now();
+    const paymentNo = this.nextBusinessNumber('PAY', paymentDate);
+    const payment = { ...input, id: id(), payment_no: paymentNo, provider_reference: providerReference,
+      reference_number: providerReference ?? paymentNo, payment_date: paymentDate };
     if (this.one('SELECT id FROM payments WHERE reference_number = ?', payment.reference_number)) throw new BusinessError('This payment reference already exists.');
     if (input.status !== 'Paid' || input.method === 'Credit' || input.amount > this.saleBalance(sale.id)) {
       throw new BusinessError('Enter a completed payment within the remaining sale balance.');
     }
     const account = this.account(input.account ?? input.method);
     if (account.currency !== 'RWF' || account.kind !== input.method) throw new BusinessError('Choose a receiving account in RWF that matches the payment method.');
-    this.run('INSERT INTO payments VALUES (?, ?, ?, ?, ?, ?, ?, ?)', payment.id, payment.sale_id,
-      payment.reference_number, payment.amount, payment.method, payment.status, payment.payment_date, actor);
+    this.run(`INSERT INTO payments (id,sale_id,reference_number,amount,method,status,payment_date,actor_id,payment_no,provider_reference)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, payment.id, payment.sale_id, payment.reference_number,
+    payment.amount, payment.method, payment.status, payment.payment_date, actor, payment.payment_no, payment.provider_reference);
     this.run(`INSERT INTO money_transactions (id, kind, to_account, amount, reference, payment_id, actor_id, recorded_at)
       VALUES (?, 'customer_payment', ?, ?, ?, ?, ?, ?)`, id(), account.id, input.amount,
     `payment:${payment.reference_number}`, payment.id, actor, payment.payment_date);
@@ -774,47 +876,284 @@ export class DataStore {
       CASE WHEN to_account = ? THEN COALESCE(destination_minor, amount)
         ELSE -COALESCE(source_minor, amount) - exchange_fee_minor END), 0) -
       (SELECT COALESCE(SUM(refund), 0) FROM sale_returns WHERE refund_account = ?) +
-      (SELECT COALESCE(SUM(amount), 0) FROM active_shipment_resolutions WHERE action = 'cash' AND account_id = ?) AS balance
+      (SELECT COALESCE(SUM(amount), 0) FROM active_shipment_resolutions WHERE action = 'cash' AND account_id = ?) +
+      (SELECT COALESCE(SUM(CASE direction WHEN 'inflow' THEN amount_minor ELSE -amount_minor END), 0)
+        FROM account_reconciliation_adjustments WHERE account_id = ?) AS balance
       FROM money_transactions m WHERE (to_account = ? OR from_account = ?)
-        AND NOT EXISTS (SELECT 1 FROM money_reversals WHERE transaction_id = m.id)`, account, account, account, account, account)!.balance;
+        AND NOT EXISTS (SELECT 1 FROM money_reversals WHERE transaction_id = m.id)`,
+    account, account, account, account, account, account)!.balance;
   }
 
   getFinance() {
     return {
       accounts: this.getAccountBalances(),
-      transactions: this.all<{ id: string; kind: string; amount: number; reference: string; recorded_at: string; category: string | null; reversible: number;
+      transactions: this.all<{ id: string; kind: string; amount: number; reference: string; display_reference: string; recorded_at: string; category: string | null; reversible: number;
         from_account: string | null; to_account: string | null; source_minor: number | null; destination_minor: number | null;
         currency: Currency | null; rate: number | null; fee: number; payable_amount: number | null; fx_difference: number }>(
         `SELECT m.id, CASE WHEN m.settlement_currency IS NOT NULL AND m.kind = 'transfer'
           AND a.currency <> b.currency THEN 'exchange' WHEN shipment_id IS NULL THEN m.kind ELSE 'shipment_payment' END AS kind,
-        m.amount, reference, COALESCE(m.settled_at,m.recorded_at) AS recorded_at, category,
+        m.amount, m.reference,
+        CASE WHEN m.payment_id IS NOT NULL THEN (SELECT payment_no FROM payments WHERE id=m.payment_id)
+          WHEN m.expense_no IS NOT NULL THEN m.expense_no
+          WHEN m.purchase_id IS NOT NULL THEN (SELECT purchase_no FROM purchases WHERE id=m.purchase_id)
+          WHEN m.shipment_id IS NOT NULL THEN (SELECT shipment_no FROM shipments WHERE id=m.shipment_id)
+          ELSE m.reference END AS display_reference,
+        COALESCE(m.settled_at,m.recorded_at) AS recorded_at, category,
         CASE WHEN NOT EXISTS (SELECT 1 FROM money_reversals WHERE transaction_id = m.id) THEN 1 ELSE 0 END AS reversible,
         from_account, to_account, source_minor, destination_minor, settlement_currency AS currency, settlement_rate AS rate,
         exchange_fee_minor AS fee, payable_amount, fx_difference
         FROM money_transactions m LEFT JOIN accounts a ON a.id = m.from_account LEFT JOIN accounts b ON b.id = m.to_account
-        UNION ALL SELECT id, 'refund', refund, 'return:' || reference, recorded_at, NULL, 0,
+        UNION ALL SELECT id, 'refund', refund, 'return:' || reference, 'return:' || reference, recorded_at, NULL, 0,
           refund_account, NULL, refund, NULL, 'RWF', 1000000, 0, NULL, 0 FROM sale_returns WHERE refund > 0
         UNION ALL SELECT r.id, CASE WHEN m.kind = 'expense' AND m.shipment_id IS NULL THEN 'expense_reversal' ELSE 'reversal' END,
-          -m.amount, 'reversal:' || m.reference, r.recorded_at, r.reason, 0,
+          -m.amount, 'reversal:' || m.reference,
+          CASE WHEN m.payment_id IS NOT NULL THEN (SELECT payment_no FROM payments WHERE id=m.payment_id)
+            WHEN m.expense_no IS NOT NULL THEN m.expense_no
+            WHEN m.purchase_id IS NOT NULL THEN (SELECT purchase_no FROM purchases WHERE id=m.purchase_id)
+            WHEN m.shipment_id IS NOT NULL THEN (SELECT shipment_no FROM shipments WHERE id=m.shipment_id)
+            ELSE 'reversal:' || m.reference END,
+          r.recorded_at, r.reason, 0,
           m.to_account, m.from_account, m.destination_minor, m.source_minor, m.settlement_currency, m.settlement_rate,
           -m.exchange_fee_minor, -m.payable_amount, -m.fx_difference FROM money_reversals r
           JOIN money_transactions m ON m.id = r.transaction_id
-        UNION ALL SELECT id, 'exchange_fee', exchange_fee_rwf, 'fee:' || reference, COALESCE(settled_at,recorded_at), NULL, 0,
+        UNION ALL SELECT id, 'exchange_fee', exchange_fee_rwf, 'fee:' || reference, expense_no, COALESCE(settled_at,recorded_at), NULL, 0,
           from_account,NULL,NULL,NULL,NULL,NULL,0,NULL,0 FROM money_transactions WHERE exchange_fee_rwf > 0
-        UNION ALL SELECT r.id, 'expense_reversal', -m.exchange_fee_rwf, 'fee-reversal:' || m.reference,
+        UNION ALL SELECT r.id, 'expense_reversal', -m.exchange_fee_rwf, 'fee-reversal:' || m.reference, m.expense_no,
           r.recorded_at, r.reason, 0,m.from_account,NULL,NULL,NULL,NULL,NULL,0,NULL,0
           FROM money_reversals r JOIN money_transactions m ON m.id = r.transaction_id WHERE m.exchange_fee_rwf > 0
         UNION ALL SELECT r.id, CASE WHEN r.action = 'reverse' THEN x.action || '_reversal' ELSE r.action END,
-          CASE WHEN r.action = 'reverse' THEN -r.amount ELSE r.amount END, r.reference, r.recorded_at, r.notes, 0,
+          CASE WHEN r.action = 'reverse' THEN -r.amount ELSE r.amount END, r.reference, r.reference, r.recorded_at, r.notes, 0,
           NULL, r.account_id,NULL,NULL,'RWF',1000000,0,NULL,0
           FROM shipment_resolutions r LEFT JOIN shipment_resolutions x ON x.id = r.reverses_id
           WHERE r.action IN ('credit','cash','loss') OR x.action IN ('credit','cash','loss')
+        UNION ALL SELECT a.id, 'reconciliation_adjustment', a.amount_rwf, a.reference, a.reference, a.recorded_at, a.reason, 0,
+          CASE WHEN a.direction = 'outflow' THEN a.account_id ELSE NULL END,
+          CASE WHEN a.direction = 'inflow' THEN a.account_id ELSE NULL END,
+          CASE WHEN a.direction = 'outflow' THEN -a.amount_minor ELSE NULL END,
+          CASE WHEN a.direction = 'inflow' THEN a.amount_minor ELSE NULL END,
+          ac.currency, a.rate_micros, 0, NULL, 0
+          FROM account_reconciliation_adjustments a JOIN accounts ac ON ac.id = a.account_id
         ORDER BY recorded_at DESC, id DESC`),
     };
   }
 
   getAccounts() { return this.all<Account>('SELECT * FROM accounts ORDER BY name'); }
   getAccountBalances() { return this.getAccounts().map(row => ({ ...row, balance: this.balance(row.id) })); }
+
+  private reconciliationLedger(accountId: string): ReconciliationLedgerEvent[] {
+    const events: ReconciliationLedgerEvent[] = [];
+    type MoneyRow = {
+      id: string; kind: string; amount: number; reference: string; category: string | null;
+      recorded_at: string; settled_at: string | null; from_account: string | null; to_account: string | null;
+      source_minor: number | null; destination_minor: number | null; exchange_fee_minor: number;
+      payment_id: string | null; purchase_id: string | null; shipment_id: string | null; expense_no: string | null;
+    };
+    const transactions = this.all<MoneyRow>(
+      'SELECT * FROM money_transactions WHERE from_account = ? OR to_account = ?', accountId, accountId);
+    const businessReference = (row: MoneyRow) => row.payment_id
+      ? this.one<{ payment_no: string }>('SELECT payment_no FROM payments WHERE id=?', row.payment_id)?.payment_no ?? row.reference
+      : row.expense_no ?? (row.purchase_id
+        ? this.one<{ purchase_no: string }>('SELECT purchase_no FROM purchases WHERE id=?', row.purchase_id)?.purchase_no
+        : row.shipment_id
+          ? this.one<{ shipment_no: string }>('SELECT shipment_no FROM shipments WHERE id=?', row.shipment_id)?.shipment_no
+          : null) ?? row.reference;
+    const transactionMovement = (row: MoneyRow) => row.to_account === accountId
+      ? row.destination_minor ?? row.amount
+      : -(row.source_minor ?? row.amount) - row.exchange_fee_minor;
+    for (const row of transactions) {
+      events.push({ id: row.id, source_type: 'money_transaction', source_id: row.id,
+        recorded_at: row.settled_at ?? row.recorded_at, reference: businessReference(row),
+        description: row.category || row.kind, signed_amount: transactionMovement(row) });
+    }
+
+    const reversals = this.all<MoneyRow & { reversal_id: string; reason: string; reversed_at: string }>(
+      `SELECT m.*, r.id AS reversal_id, r.reason, r.recorded_at AS reversed_at
+        FROM money_reversals r JOIN money_transactions m ON m.id = r.transaction_id
+        WHERE m.from_account = ? OR m.to_account = ?`, accountId, accountId);
+    for (const row of reversals) {
+      events.push({ id: row.reversal_id, source_type: 'money_reversal', source_id: row.reversal_id,
+        recorded_at: row.reversed_at, reference: businessReference(row),
+        description: row.reason, signed_amount: -transactionMovement(row) });
+    }
+
+    for (const row of this.all<{ id: string; refund: number; reference: string; reason: string; recorded_at: string }>(
+      'SELECT id,refund,reference,reason,recorded_at FROM sale_returns WHERE refund_account = ? AND refund > 0', accountId)) {
+      events.push({ id: row.id, source_type: 'sale_return', source_id: row.id, recorded_at: row.recorded_at,
+        reference: `return:${row.reference}`, description: row.reason, signed_amount: -row.refund });
+    }
+
+    for (const row of this.all<{ id: string; amount: number; reference: string; notes: string; recorded_at: string }>(
+      "SELECT id,amount,reference,notes,recorded_at FROM shipment_resolutions WHERE action = 'cash' AND account_id = ?", accountId)) {
+      events.push({ id: row.id, source_type: 'shipment_resolution', source_id: row.id, recorded_at: row.recorded_at,
+        reference: row.reference, description: row.notes, signed_amount: row.amount });
+    }
+    for (const row of this.all<{ id: string; amount: number; reference: string; notes: string; recorded_at: string }>(
+      `SELECT r.id,x.amount,r.reference,r.notes,r.recorded_at FROM shipment_resolutions r
+        JOIN shipment_resolutions x ON x.id = r.reverses_id
+        WHERE r.action = 'reverse' AND x.action = 'cash' AND x.account_id = ?`, accountId)) {
+      events.push({ id: row.id, source_type: 'shipment_resolution', source_id: row.id, recorded_at: row.recorded_at,
+        reference: row.reference, description: row.notes, signed_amount: -row.amount });
+    }
+
+    for (const row of this.all<{ id: string; direction: 'inflow' | 'outflow'; amount_minor: number;
+      reference: string; reason: string; recorded_at: string }>(
+      'SELECT id,direction,amount_minor,reference,reason,recorded_at FROM account_reconciliation_adjustments WHERE account_id = ?', accountId)) {
+      events.push({ id: row.id, source_type: 'reconciliation_adjustment', source_id: row.id,
+        recorded_at: row.recorded_at, reference: row.reference, description: row.reason,
+        signed_amount: row.direction === 'inflow' ? row.amount_minor : -row.amount_minor });
+    }
+    return events.sort((left, right) => left.recorded_at.localeCompare(right.recorded_at) ||
+      left.reference.localeCompare(right.reference) || left.id.localeCompare(right.id));
+  }
+
+  private reconciliationSummaryQuery() {
+    return `SELECT r.*, a.name AS account_name,a.currency,u.name AS actor_name,cu.name AS completed_by_name,
+        x.id AS adjustment_id,x.direction AS adjustment_direction,x.amount_minor AS adjustment_amount_minor,
+        x.amount_rwf AS adjustment_amount_rwf,x.rate_micros AS adjustment_rate_micros,
+        x.reference AS adjustment_reference,x.reason AS adjustment_reason,x.actor_id AS adjustment_actor_id,
+        x.recorded_at AS adjustment_recorded_at
+        FROM account_reconciliations r JOIN accounts a ON a.id = r.account_id
+        JOIN users u ON u.id = r.actor_id LEFT JOIN users cu ON cu.id = r.completed_by
+        LEFT JOIN account_reconciliation_adjustments x ON x.reconciliation_id = r.id`;
+  }
+
+  private reconciliationById(reconciliationId: string): ReconciliationRow {
+    const row = this.one<ReconciliationSummary>(`${this.reconciliationSummaryQuery()} WHERE r.id = ?`, reconciliationId);
+    if (!row) throw new BusinessError('Choose an existing reconciliation.');
+    const entries = this.all<ReconciliationEntry & { display_reference: string }>(`
+      SELECT e.*,
+        CASE WHEN e.source_type = 'money_transaction' THEN
+          CASE WHEN m.payment_id IS NOT NULL THEN (SELECT payment_no FROM payments WHERE id=m.payment_id)
+            WHEN m.expense_no IS NOT NULL THEN m.expense_no
+            WHEN m.purchase_id IS NOT NULL THEN (SELECT purchase_no FROM purchases WHERE id=m.purchase_id)
+            WHEN m.shipment_id IS NOT NULL THEN (SELECT shipment_no FROM shipments WHERE id=m.shipment_id)
+            ELSE e.reference END
+        WHEN e.source_type = 'money_reversal' THEN
+          CASE WHEN original.payment_id IS NOT NULL THEN (SELECT payment_no FROM payments WHERE id=original.payment_id)
+            WHEN original.expense_no IS NOT NULL THEN original.expense_no
+            WHEN original.purchase_id IS NOT NULL THEN (SELECT purchase_no FROM purchases WHERE id=original.purchase_id)
+            WHEN original.shipment_id IS NOT NULL THEN (SELECT shipment_no FROM shipments WHERE id=original.shipment_id)
+            ELSE e.reference END
+        ELSE e.reference END AS display_reference
+      FROM account_reconciliation_entries e
+      LEFT JOIN money_transactions m ON e.source_type = 'money_transaction' AND m.id=e.source_id
+      LEFT JOIN money_reversals reversal ON e.source_type = 'money_reversal' AND reversal.id=e.source_id
+      LEFT JOIN money_transactions original ON original.id=reversal.transaction_id
+      WHERE e.reconciliation_id = ? ORDER BY e.recorded_at, e.created_at, e.id`, reconciliationId)
+      .map(({ display_reference, ...entry }) => ({ ...entry, reference: display_reference }));
+    return { ...row, entries };
+  }
+
+  getReconciliation(reconciliationId: string) { return this.reconciliationById(reconciliationId); }
+
+  getReconciliations(accountId?: string) {
+    const query = `${this.reconciliationSummaryQuery()}${accountId ? ' WHERE r.account_id = ?' : ''}
+      ORDER BY r.period_end DESC,r.created_at DESC`;
+    return accountId
+      ? this.all<ReconciliationSummary>(query, accountId)
+      : this.all<ReconciliationSummary>(query);
+  }
+
+  startReconciliation(input: Extract<ReconciliationCommand, { action: 'start' }>, actor: string) {
+    return this.write(() => {
+      const account = this.one<Account>('SELECT * FROM accounts WHERE id = ?', input.account_id);
+      if (!account) throw new BusinessError('Choose an existing financial account.');
+      if (input.period_end > date(now())) throw new BusinessError('The reconciliation period cannot end in the future.');
+      if (this.one(`SELECT 1 FROM account_reconciliations
+        WHERE account_id = ? AND period_start = ? AND period_end = ? AND status = 'open'`,
+      input.account_id, input.period_start, input.period_end)) throw new BusinessError('This account already has an open reconciliation for that period.');
+
+      const ledger = this.reconciliationLedger(account.id);
+      const opening = sum(ledger.filter(row => date(row.recorded_at) < input.period_start), row => row.signed_amount);
+      const periodEntries = ledger.filter(row => {
+        const eventDate = date(row.recorded_at);
+        return eventDate >= input.period_start && eventDate <= input.period_end;
+      });
+      const systemBalance = opening + sum(periodEntries, row => row.signed_amount);
+      if (![opening, systemBalance].every(Number.isSafeInteger)) throw new BusinessError('The account balance is outside the supported reconciliation range.');
+      const difference = input.actual_balance - systemBalance;
+      if (!Number.isSafeInteger(difference)) throw new BusinessError('The reconciliation difference is outside the supported range.');
+
+      const reconciliationId = id();
+      const createdAt = now();
+      this.run(`INSERT INTO account_reconciliations
+        (id,account_id,period_start,period_end,opening_balance,system_balance,actual_balance,difference,status,actor_id,created_at)
+        VALUES (?,?,?,?,?,?,?,?,'open',?,?)`,
+      reconciliationId, account.id, input.period_start, input.period_end, opening, systemBalance,
+      input.actual_balance, difference, actor, createdAt);
+      for (const entry of periodEntries) {
+        this.run(`INSERT INTO account_reconciliation_entries
+          (id,reconciliation_id,entry_type,source_type,source_id,recorded_at,reference,description,signed_amount,status,actor_id,created_at)
+          VALUES (?,?,'system',?,?,?,?,?,?,'unmatched',?,?)`,
+        id(), reconciliationId, entry.source_type, entry.source_id, entry.recorded_at, entry.reference,
+        entry.description, entry.signed_amount, actor, createdAt);
+      }
+      this.audit(actor, 'finance.reconciliation_started', reconciliationId);
+      return this.reconciliationById(reconciliationId);
+    });
+  }
+
+  updateReconciliation(input: Exclude<ReconciliationCommand, { action: 'start' }>, actor: string) {
+    return this.write(() => {
+      const reconciliation = this.reconciliationById(input.reconciliation_id);
+      if (input.action === 'statement') {
+        if (reconciliation.status !== 'open') throw new BusinessError('Completed reconciliations cannot be changed.');
+        if (input.date < reconciliation.period_start || input.date > reconciliation.period_end) {
+          throw new BusinessError('Statement transactions must be within the reconciliation period.');
+        }
+        const amount = input.direction === 'inflow' ? input.amount_minor : -input.amount_minor;
+        this.run(`INSERT INTO account_reconciliation_entries
+          (id,reconciliation_id,entry_type,recorded_at,reference,description,signed_amount,status,actor_id,created_at)
+          VALUES (?,?,'statement',?,?,?,?, 'unmatched',?,?)`,
+        id(), reconciliation.id, `${input.date}T12:00:00+02:00`, input.reference, input.description, amount, actor, now());
+        this.audit(actor, 'finance.reconciliation_statement_added', reconciliation.id);
+      } else if (input.action === 'match') {
+        if (reconciliation.status !== 'open') throw new BusinessError('Completed reconciliations cannot be changed.');
+        const system = reconciliation.entries.find(row => row.id === input.system_entry_id && row.entry_type === 'system');
+        const statement = reconciliation.entries.find(row => row.id === input.statement_entry_id && row.entry_type === 'statement');
+        if (!system || !statement || system.status !== 'unmatched' || statement.status !== 'unmatched') {
+          throw new BusinessError('Choose one unmatched system transaction and one unmatched statement transaction.');
+        }
+        if (system.signed_amount !== statement.signed_amount) throw new BusinessError('Only transactions with the same signed amount can be matched.');
+        this.run("UPDATE account_reconciliation_entries SET status='matched' WHERE id=? AND reconciliation_id=?", system.id, reconciliation.id);
+        this.run(`UPDATE account_reconciliation_entries SET status='matched',matched_entry_id=?
+          WHERE id=? AND reconciliation_id=?`, system.id, statement.id, reconciliation.id);
+        this.audit(actor, 'finance.reconciliation_entries_matched', reconciliation.id);
+      } else if (input.action === 'missing') {
+        if (reconciliation.status !== 'open') throw new BusinessError('Completed reconciliations cannot be changed.');
+        const system = reconciliation.entries.find(row => row.id === input.system_entry_id && row.entry_type === 'system');
+        if (!system || system.status !== 'unmatched') throw new BusinessError('Choose an unmatched system transaction.');
+        this.run(`UPDATE account_reconciliation_entries SET status='missing',notes=?
+          WHERE id=? AND reconciliation_id=?`, input.reason, system.id, reconciliation.id);
+        this.audit(actor, 'finance.reconciliation_transaction_missing', reconciliation.id);
+      } else if (input.action === 'complete') {
+        if (reconciliation.status !== 'open') throw new BusinessError('This reconciliation has already been completed.');
+        if (reconciliation.entries.some(row => row.entry_type === 'system' && row.status === 'unmatched')) {
+          throw new BusinessError('Match or explain every system transaction before completing the reconciliation.');
+        }
+        this.run(`UPDATE account_reconciliations SET status='completed',completed_by=?,completed_at=? WHERE id=?`,
+          actor, now(), reconciliation.id);
+        this.audit(actor, 'finance.reconciliation_completed', reconciliation.id);
+      } else {
+        if (reconciliation.status !== 'completed') throw new BusinessError('Complete the reconciliation before posting an adjustment.');
+        if (reconciliation.difference === 0) throw new BusinessError('No adjustment is needed because the balances match.');
+        if (reconciliation.adjustment_id) throw new BusinessError('An adjustment has already been posted for this reconciliation.');
+        const account = this.one<Account>('SELECT * FROM accounts WHERE id = ?', reconciliation.account_id)!;
+        const rate = account.currency === 'RWF' ? 1000000 : input.rate_micros;
+        if (!rate) throw new BusinessError(`Enter the approved RWF conversion rate for this ${account.currency} adjustment.`);
+        const amount = Math.abs(reconciliation.difference);
+        const reference = `reconciliation-adjustment:${reconciliation.id}`;
+        this.run(`INSERT INTO account_reconciliation_adjustments
+          (id,reconciliation_id,account_id,direction,amount_minor,amount_rwf,rate_micros,reference,reason,actor_id,recorded_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        id(), reconciliation.id, reconciliation.account_id, reconciliation.difference > 0 ? 'inflow' : 'outflow',
+        amount, reportingValue(amount, account.currency, rate), rate, reference, input.reason, actor, now());
+        this.run("UPDATE account_reconciliations SET status='adjusted' WHERE id=?", reconciliation.id);
+        this.audit(actor, 'finance.reconciliation_adjustment_posted', reconciliation.id);
+      }
+      return this.reconciliationById(reconciliation.id);
+    });
+  }
 
   getHistory(query: HistoryQuery): HistoryPage {
     const { from, order, params } = historySql(query);
@@ -862,12 +1201,12 @@ export class DataStore {
   }
 
   getDiscrepancies(shipment?: string) {
-    const lines = this.all<{ event: string; item: string; shipment: string; shipment_reference: string; receipt: string;
-      purchase: string; product: string; product_name: string; supplier: string; currency: Currency; rate_micros: number;
+    const lines = this.all<{ event: string; item: string; shipment: string; shipment_no: string; shipment_reference: string; receipt: string;
+      purchase: string; purchase_no: string; product: string; product_name: string; supplier: string; currency: Currency; rate_micros: number;
       ordered: number; expected: number; usable: number; damaged: number; missing: number; explanation: string; damaged_supplier_cost: number;
       allocated_expense: number; capitalized_expense: number; recorded_at: string }>(`
-      SELECT r.event_id AS event, i.id AS item, s.id AS shipment, s.reference AS shipment_reference, e.reference AS receipt,
-        p.id AS purchase, i.product_id AS product, g.name AS product_name, p.supplier_name AS supplier, p.currency, p.rate_micros,
+      SELECT r.event_id AS event, i.id AS item, s.id AS shipment, s.shipment_no, s.reference AS shipment_reference, e.reference AS receipt,
+        p.id AS purchase, p.purchase_no, i.product_id AS product, g.name AS product_name, p.supplier_name AS supplier, p.currency, p.rate_micros,
         i.quantity AS ordered, plan.expected, r.usable, r.damaged, r.missing, r.explanation, r.damaged_supplier_cost,
         r.allocated_expense, r.capitalized_expense, e.recorded_at
       FROM shipment_receiving_lines r JOIN shipment_receiving_events e ON e.id = r.event_id
@@ -1044,12 +1383,12 @@ export class DataStore {
     return this.write(() => {
       const key = id();
       const reference = `manual:${entry.reference}`;
-      const existing = this.one<{ id: string; actor_id: string; expense_request: string | null }>(
-        'SELECT id,actor_id,expense_request FROM money_transactions WHERE reference=?', reference);
+      const existing = this.one<{ id: string; actor_id: string; expense_request: string | null; expense_no: string | null }>(
+        'SELECT id,actor_id,expense_request,expense_no FROM money_transactions WHERE reference=?', reference);
       if (existing) {
         if (entry.expense_request && existing.expense_request === entry.expense_request && existing.actor_id === actor) {
           if (attachment) this.insertExpenseReceipt(existing.id, attachment, actor);
-          return { id: existing.id };
+          return { id: existing.id, expense_no: existing.expense_no };
         }
         throw new BusinessError('This transaction reference already exists.');
       }
@@ -1090,19 +1429,22 @@ export class DataStore {
         }
       }
       const kind = entry.kind === 'shipment_payment' ? 'expense' : entry.kind === 'exchange' ? 'transfer' : entry.kind;
+      const recordedAt = now();
+      const settledAt = entry.settled_on ? new Date(`${entry.settled_on}T00:00:00+02:00`).toISOString() : null;
+      const expenseNo = (kind === 'expense' && !entry.shipment) || fee > 0
+        ? this.nextBusinessNumber('EXP', settledAt ?? recordedAt) : null;
       this.run(`INSERT INTO money_transactions
         (id, kind, from_account, to_account, amount, reference, category, purchase_id, actor_id, recorded_at, shipment_id,
           source_minor,destination_minor,settlement_currency,settlement_rate,exchange_fee_minor,exchange_fee_rwf,payable_amount,payable_minor,fx_difference,settled_at,
-          expense_details,expense_request)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, key, kind, from, to, reporting, reference,
-      entry.category ?? null, entry.purchase ?? null, actor, now(), entry.shipment ?? null,
+          expense_details,expense_request,expense_no)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, key, kind, from, to, reporting, reference,
+      entry.category ?? null, entry.purchase ?? null, actor, recordedAt, entry.shipment ?? null,
       from ? entry.amount : null, to ? entry.received ?? entry.amount : null, account.currency, rate,
       fee, reportingValue(fee, account.currency, rate), applied, payableMinor, applied === null ? 0 : reporting - applied,
-      entry.settled_on ? new Date(`${entry.settled_on}T00:00:00+02:00`).toISOString() : null,
-      entry.expense_details ?? null, entry.expense_request ?? null);
+      settledAt, entry.expense_details ?? null, entry.expense_request ?? null, expenseNo);
       this.audit(actor, 'finance.recorded', key);
       if (attachment) this.insertExpenseReceipt(key, attachment, actor);
-      return { id: key };
+      return { id: key, expense_no: expenseNo };
     });
   }
 
@@ -1141,17 +1483,18 @@ export class DataStore {
   getExpenses(filters: ExpenseFilters, allRows = false) {
     return transaction(this.db, () => {
       const clauses: string[] = [];
-      const params: SQLInputValue[] = [];
+      const params: SqlParameter[] = [];
       for (const [column, value] of [['category', filters.category], ['account_id', filters.account]]) {
         if (value) { clauses.push(`e.${column} = ?`); params.push(value); }
       }
       if (filters.start) { clauses.push("date(e.effective_at, '+2 hours') >= ?"); params.push(filters.start); }
       if (filters.end) { clauses.push("date(e.effective_at, '+2 hours') <= ?"); params.push(filters.end); }
       if (filters.q) {
-        clauses.push("instr(lower(e.category || ' ' || coalesce(e.expense_details,'') || ' ' || e.reference || ' ' || coalesce(a.name,'')), lower(?)) > 0");
+        clauses.push("instr(lower(e.category || ' ' || coalesce(e.expense_details,'') || ' ' || e.reference || ' ' || coalesce(business_number.expense_no,'') || ' ' || coalesce(a.name,'')), lower(?)) > 0");
         params.push(filters.q);
       }
       const from = `FROM operating_expense_entries e LEFT JOIN accounts a ON a.id=e.account_id
+        LEFT JOIN money_transactions business_number ON business_number.id=COALESCE(e.original_id,e.id)
         JOIN users u ON u.id=e.actor_id ${clauses.length ? 'WHERE ' + clauses.join(' AND ') : ''}`;
       const totals = this.one<{ count: number; amount: number }>(`SELECT COUNT(*) AS count,COALESCE(SUM(e.amount),0) AS amount ${from}`, ...params)!;
       const groups = this.all<{ category: string; amount: number }>(`SELECT e.category,SUM(e.amount) AS amount ${from}
@@ -1160,10 +1503,10 @@ export class DataStore {
       const page = Math.min(filters.page, pages);
       const order = filters.sort === 'oldest' || filters.sort === 'asc' ? 'e.effective_at ASC' :
         filters.sort === 'amount' ? 'e.amount DESC' : 'e.effective_at DESC';
-      const rows = this.all<{ id: string; reference: string; category: string; effective_at: string; status: string; amount: number;
+      const rows = this.all<{ id: string; reference: string; expense_no: string | null; category: string; effective_at: string; status: string; amount: number;
         native_amount: number; currency: Currency; account: string | null; actor: string; expense_details: string | null; reversal_reason: string | null;
         source_kind: string }>(
-        `SELECT e.*, a.name AS account,u.name AS actor ${from} ORDER BY ${order}, e.id ${allRows ? '' : 'LIMIT ? OFFSET ?'}`,
+        `SELECT e.*, business_number.expense_no, a.name AS account,u.name AS actor ${from} ORDER BY ${order}, e.id ${allRows ? '' : 'LIMIT ? OFFSET ?'}`,
         ...params, ...(allRows ? [] : [filters.size, (page - 1) * filters.size]));
       return { totals, groups, page, pages, rows: rows.map(row => {
         const { expense_details, ...rest } = row;

@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { authOptions } from './auth-options';
 import { BusinessError, dataStore } from '../database/data-store';
-import { SchemaUpgradeRequired } from '../database/business-db';
+import { databaseUpgradeMessage } from '../database/business-db';
 import { productionAuthOrigin } from './server-config';
 import { boundedBody } from '../http/request-body';
 
@@ -28,12 +28,20 @@ export function ownerRoute<Context>(handler: (request: NextRequest, actor: strin
       const result = await handler(request, user.id, context);
       return result instanceof Response ? result : NextResponse.json(result);
     } catch (error) {
-      if (error instanceof SchemaUpgradeRequired) return NextResponse.json({ error: error.message }, { status: 503 });
+      const upgradeMessage = databaseUpgradeMessage(error);
+      if (upgradeMessage) return NextResponse.json({ error: upgradeMessage }, { status: 503 });
       if (error instanceof BusinessError) return NextResponse.json({ error: error.message }, { status: 400 });
       if (error instanceof z.ZodError) {
         return NextResponse.json({ error: error.issues[0]?.message || 'Invalid data.' }, { status: 400 });
       }
-      console.error(JSON.stringify({ event: 'business.request_failed', method: request.method, time: new Date().toISOString() }));
+      const errorCode = error !== null && typeof error === 'object' && 'code' in error &&
+        (typeof error.code === 'string' || typeof error.code === 'number') ? error.code : undefined;
+      console.error(JSON.stringify({
+        event: 'business.request_failed', method: request.method, path: request.nextUrl.pathname,
+        error_name: error instanceof Error ? error.name : 'UnknownError',
+        ...(errorCode === undefined ? {} : { error_code: errorCode }),
+        time: new Date().toISOString(),
+      }));
       return NextResponse.json({ error: 'BizFlow could not complete the request. Check the transaction history before retrying.' }, { status: 500 });
     }
   };

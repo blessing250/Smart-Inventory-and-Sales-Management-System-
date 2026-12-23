@@ -34,3 +34,30 @@ test('cross-origin business writes are rejected before looking up a session', as
   expect(session).not.toHaveBeenCalled();
   expect(handler).not.toHaveBeenCalled();
 });
+
+test('PostgreSQL schema mismatches return an actionable service-unavailable response', async () => {
+  session.mockResolvedValue({ user: { id: 'u' } });
+  user.mockImplementation(() => { throw Object.assign(new Error('PostgreSQL database request failed.'), { code: 'BIZFLOW_SCHEMA' }); });
+  const response = await ownerRoute(() => {
+    throw new Error('The handler must not run when the database schema is incompatible.');
+  })(new NextRequest('http://localhost/api/dashboard'), undefined);
+
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({
+    error: expect.stringContaining('PostgreSQL schema version does not match'),
+  });
+});
+
+test('unexpected request failures log a safe error code without the error message', async () => {
+  session.mockResolvedValue({ user: { id: 'u' } });
+  user.mockReturnValue({ id: 'u', role: 'admin' });
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const response = await ownerRoute(() => {
+    throw Object.assign(new Error('sensitive database detail'), { code: '42P01' });
+  })(new NextRequest('http://localhost/api/dashboard'), undefined);
+
+  expect(response.status).toBe(500);
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('"error_code":"42P01"'));
+  expect(log.mock.calls[0][0]).not.toContain('sensitive database detail');
+  log.mockRestore();
+});

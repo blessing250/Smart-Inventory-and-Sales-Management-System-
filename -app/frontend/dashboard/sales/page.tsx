@@ -99,9 +99,9 @@ export default function SalesPage() {
       if (primaryAmount > 0 && !primaryAccount) throw new Error('Choose a receiving account.');
       const payments = [
         ...(primaryAmount > 0 ? [{ method: paymentMethod, account: primaryAccount, amount: primaryAmount,
-          reference_number: paymentReference.trim() || undefined }] : []),
+          provider_reference: paymentReference.trim() || undefined }] : []),
         ...additional.map(payment => ({ method: payment.method, account: payment.account, amount: Number(payment.amount),
-          reference_number: payment.reference.trim() || undefined })),
+          provider_reference: payment.reference.trim() || undefined })),
       ];
       const payload = {
         customer_name: customer || null,
@@ -253,7 +253,7 @@ export default function SalesPage() {
                   {eligible(paymentMethod).map(account => <option key={account.id} value={account.id}>{account.name}</option>)}
                 </select>
               </label>
-              <label className="block text-sm font-medium">Payment reference (optional)
+              <label className="block text-sm font-medium">Provider transaction reference (optional)
                 <input value={paymentReference} onChange={event => setPaymentReference(event.target.value)} maxLength={100} className="block w-full rounded border p-2" />
               </label>
             </>)}
@@ -266,7 +266,7 @@ export default function SalesPage() {
                 <option value="">Choose account</option>{eligible(payment.method).map(account => <option key={account.id} value={account.id}>{account.name}</option>)}
               </select></label>
               <label>Amount (RWF)<input required type="number" min={1} value={payment.amount} onChange={event => updateAdditional(payment.id, { amount: event.target.value })} className="block w-full rounded border p-2" /></label>
-              <label>Payment reference (optional)<input maxLength={100} value={payment.reference} onChange={event => updateAdditional(payment.id, { reference: event.target.value })} className="block w-full rounded border p-2" /></label>
+              <label>Provider transaction reference (optional)<input maxLength={100} value={payment.reference} onChange={event => updateAdditional(payment.id, { reference: event.target.value })} className="block w-full rounded border p-2" /></label>
               <button type="button" className="underline" onClick={() => setAdditional(current => current.filter(row => row.id !== payment.id))}>Remove payment</button>
             </fieldset>)}
             <button type="button" disabled={additional.length >= 9} className="rounded border px-3 py-2" onClick={() => setAdditional(current => [

@@ -1,25 +1,21 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, afterEach, beforeEach, expect, test } from 'vitest';
-import { DatabaseSync } from 'node:sqlite';
-import { migrations } from './business-schema';
+import { afterAll, beforeEach, expect, test } from 'vitest';
 import type { ShipmentEvent } from '../../shared/validation/shipment-input';
 import { operationalReport } from '../reports/operational-report';
 import { historyInput } from '../../shared/validation/history-input';
 import { reportingValue } from '../../shared/finance/settlement-money';
 import { expenseInput, expenseFilters } from '../../shared/validation/expense-input';
 import { randomUUID } from 'node:crypto';
-import { openBusinessDatabase, type BusinessDatabase } from './business-db';
 import { PostgresDatabase } from './postgres-db';
+import { createPostgresTestDatabase, resetPostgresTestDatabase } from './postgres-test-fixture';
+import { BUSINESS_SCHEMA_VERSION } from './schema-version';
 import { allocateCost } from '../../shared/finance/costing';
 import { DataStore } from './data-store';
-import { product as productInput } from '../../shared/validation/business-input';
+import { product as productInput, productCostCorrection } from '../../shared/validation/business-input';
 import { completePasswordReset, requestPasswordReset } from '../auth/password-recovery';
 import { ownerSessionStamp, validOwnerSession } from '../auth/owner-session';
+import { businessDate } from '../../shared/business-date';
 
-let db: BusinessDatabase;
-const postgresTestSchema = process.env.BIZFLOW_TEST_POSTGRES_SCHEMA;
+let db: PostgresDatabase;
 let postgresFixture: PostgresDatabase | undefined;
 let store: DataStore;
 let owner: string;
@@ -29,23 +25,17 @@ const product = (quantity = 0) => store.createProduct({
 }, owner);
 
 beforeEach(() => {
-  if (postgresTestSchema) {
-    if (!/^bizflow_test_[a-f0-9]{12}$/.test(postgresTestSchema) || !process.env.BIZFLOW_TEST_POSTGRES_URL) {
-      throw new Error('PostgreSQL tests require an imported disposable BizFlow test schema.');
-    }
-    const fixture = postgresFixture ??= new PostgresDatabase(process.env.BIZFLOW_TEST_POSTGRES_URL, postgresTestSchema);
-    const tables = fixture.prepare("SELECT tablename FROM pg_tables WHERE schemaname = ? AND tablename <> 'bizflow_schema_version'")
-      .all(postgresTestSchema).map(row => '"' + String(row.tablename).replaceAll('"', '""') + '"');
-    fixture.exec('TRUNCATE ' + tables.join(', '));
-    fixture.exec(`INSERT INTO accounts (id,name,kind) VALUES
-      ('Cash','Cash','Cash'), ('Mobile Money','Mobile Money','Mobile Money'), ('Bank Transfer','Bank','Bank Transfer');
-      INSERT INTO business_settings (id,name,address,phone,receipt_footer) VALUES (1,'BizFlow Jewelry','','','')`);
-    db = fixture;
-  } else {
-    db = openBusinessDatabase(':memory:');
-  }
+  const fixture = postgresFixture ??= createPostgresTestDatabase();
+  resetPostgresTestDatabase(fixture);
+  db = fixture;
   store = new DataStore(() => db);
   owner = store.provisionOwner('Owner', 'owner@example.test', 'temporary-testing-password');
+});
+
+test('the installed PostgreSQL schema has the required release version and cost correction ledger', () => {
+  expect(db.prepare('SELECT version FROM bizflow_schema_version').get()).toEqual({ version: BUSINESS_SCHEMA_VERSION });
+  expect(db.prepare("SELECT to_regclass('bizflow_stage.product_cost_corrections') AS table_name").get())
+    .toMatchObject({ table_name: 'product_cost_corrections' });
 });
 
 test('the product request accepts zero opening stock and a zero reorder threshold', () => {
@@ -55,7 +45,6 @@ test('the product request accepts zero opening stock and a zero reorder threshol
   }).success).toBe(true);
 });
 
-afterEach(() => { if (!postgresFixture) db?.close(); });
 afterAll(() => postgresFixture?.close());
 
 test('owner recovery invalidates a prior session without changing the account identity', async () => {
@@ -120,6 +109,57 @@ test('quick expense posts once to its selected account and preserves history aft
   expect(store.getAccountBalances().find(row => row.id === mobile)?.balance).toBe(20000);
   expect(store.getExpenses(filters).rows[0].status).toBe('Reversed');
   expect(store.getExpenses(expenseFilters.parse({ account:mobile })).totals).toEqual({ count:2,amount:0 });
+});
+
+test('friendly business numbers preserve UUID links and are searchable in histories and reports', () => {
+  const customer = store.saveContact({ kind:'Customer',name:'Numbered customer',phone:'',email:'',location:'',create:true },owner);
+  const supplier = store.saveContact({ kind:'Supplier',name:'Numbered supplier',phone:'',email:'',location:'',create:true },owner);
+  const stock = product(2);
+  const purchase = store.createPurchase('Numbered supplier',[{ product_id:stock.id,quantity:1,unit_cost:1000 }],
+    owner,'RWF',1000000,'INVOICE-1',supplier.id);
+  const shipment = store.createShipment('TRACKING-1','Agent',owner);
+  const sale = store.createSale(null,'Credit',[{ product_id:stock.id,quantity:1 }],owner,0,undefined,undefined,customer.id);
+  const payment = store.createPayment({ sale_id:sale.id,amount:100,method:'Cash',status:'Paid',
+    provider_reference:'MOMO-REFERENCE-1',account:'Cash' },owner);
+  const input = expenseInput.parse({ request_key:randomUUID(),account:'Cash',amount:50,category:'Packaging',
+    settled_on:businessDate(new Date()) });
+  const expense = store.recordExpense(input,owner);
+
+  expect(customer.contact_no).toMatch(/^CUS-\d{5}$/);
+  expect(supplier.contact_no).toMatch(/^SUP-\d{5}$/);
+  expect(purchase).toMatchObject({ purchase_no:expect.stringMatching(/^PUR-\d{4}-\d{5}$/) });
+  expect(shipment).toMatchObject({ shipment_no:expect.stringMatching(/^SHP-\d{4}-\d{5}$/) });
+  expect(sale).toMatchObject({ sale_no:expect.stringMatching(/^SAL-\d{4}-\d{5}$/) });
+  expect(payment).toMatchObject({ payment_no:expect.stringMatching(/^PAY-\d{4}-\d{5}$/),
+    provider_reference:'MOMO-REFERENCE-1',reference_number:'MOMO-REFERENCE-1' });
+  expect(expense.expense_no).toMatch(/^EXP-\d{4}-\d{5}$/);
+  expect(store.getSaleReceipt(sale.id)).toMatchObject({
+    sale_no:sale.sale_no, payments:[{ payment_no:payment.payment_no,provider_reference:'MOMO-REFERENCE-1' }],
+  });
+  expect(store.getHistory(historyInput.parse({ resource:'sales',q:sale.sale_no })).rows[0]).toMatchObject({ id:sale.id,reference:sale.sale_no });
+  expect(store.getHistory(historyInput.parse({ resource:'purchases',q:purchase.purchase_no })).rows[0])
+    .toMatchObject({ id:purchase.id,reference:purchase.purchase_no });
+  expect(store.getHistory(historyInput.parse({ resource:'contacts',q:customer.contact_no })).rows[0])
+    .toMatchObject({ id:customer.id,reference:customer.contact_no });
+  expect(store.getExpenses(expenseFilters.parse({ q:expense.expense_no })).rows[0]).toMatchObject({
+    id:expense.id,expense_no:expense.expense_no,
+  });
+  expect(operationalReport(store,new URLSearchParams('report=purchases&range=all&q=' + purchase.purchase_no)).rows[0])
+    .toContain(purchase.purchase_no);
+  expect(operationalReport(store,new URLSearchParams('report=shipments&range=all&q=' + shipment.shipment_no)).rows[0])
+    .toContain(shipment.shipment_no);
+  expect(operationalReport(store,new URLSearchParams('report=expenses&range=all&q=' + expense.expense_no)).rows[0])
+    .toContain(expense.expense_no);
+  expect(db.prepare('SELECT id FROM sales WHERE sale_no=?').get(sale.sale_no)).toEqual({ id:sale.id });
+  expect(db.prepare('SELECT id FROM purchases WHERE purchase_no=?').get(purchase.purchase_no)).toEqual({ id:purchase.id });
+});
+
+test('issued business numbers are not reused when a test record is removed', () => {
+  const first = store.createShipment('TEMP-TRACKING','Agent',owner);
+  const firstSequence = Number(first.shipment_no.split('-')[2]);
+  db.prepare('DELETE FROM shipments WHERE id=?').run(first.id);
+  const next = store.createShipment('NEXT-TRACKING','Agent',owner);
+  expect(Number(next.shipment_no.split('-')[2])).toBe(firstSequence + 1);
 });
 
 test('invalid and unfunded expenses roll back, and category updates preserve posted names', () => {
@@ -370,6 +410,55 @@ test('explicit product families group distinct SKUs without changing their inven
   expect(product().family).toBeNull();
 });
 
+test('unit-cost corrections update current valuation and preserve historical sale costs', () => {
+  const stock = product(5);
+  const sale = store.createSale(null, 'Cash', [{ product_id: stock.id, quantity: 1 }], owner);
+  const historicalCost = store.getSales().find(row => row.id === sale.id)!.items[0].cost;
+
+  const result = store.correctProductUnitCost(stock.id, {
+    unit_cost: 2500, reason: 'Corrected supplier invoice', expected_quantity: 4,
+    expected_unit_cost: 2000, expected_stock_value: 8000,
+  }, owner);
+
+  expect(result.product).toMatchObject({ quantity: 4, purchase_price: 2500, stock_value: 10000 });
+  expect(result.correction).toMatchObject({
+    product_id: stock.id, quantity_at_correction: 4, old_unit_cost: 2000, new_unit_cost: 2500,
+    old_stock_value: 8000, new_stock_value: 10000, value_delta: 2000,
+    reason: 'Corrected supplier invoice', actor_id: owner, actor_name: 'Owner',
+  });
+  expect(store.getSales().find(row => row.id === sale.id)!.items[0].cost).toBe(historicalCost);
+  expect(store.getProductCostCorrections(stock.id)).toHaveLength(1);
+  expect(db.prepare("SELECT action FROM audit_log WHERE action='product.unit_cost_corrected'").get()).toBeDefined();
+});
+
+test('unit-cost corrections with no stock update future cost without creating inventory value', () => {
+  const stock = product();
+
+  const result = store.correctProductUnitCost(stock.id, {
+    unit_cost: 3000, reason: 'Corrected supplier invoice', expected_quantity: 0,
+    expected_unit_cost: 2000, expected_stock_value: 0,
+  }, owner);
+
+  expect(result.product).toMatchObject({ quantity: 0, purchase_price: 3000, stock_value: 0 });
+  expect(result.correction).toMatchObject({
+    quantity_at_correction: 0, old_stock_value: 0, new_stock_value: 0, value_delta: 0,
+  });
+});
+
+test('unit-cost correction validation rejects unchanged costs and unsubstantiated reasons', () => {
+  const stock = product();
+  expect(() => store.correctProductUnitCost(stock.id, {
+    unit_cost: stock.purchase_price, reason: 'No change', expected_quantity: stock.quantity,
+    expected_unit_cost: stock.purchase_price, expected_stock_value: stock.stock_value ?? 0,
+  }, owner)).toThrow(/different unit cost/);
+  expect(productCostCorrection.safeParse({
+    unit_cost: 2500, reason: '   ', expected_quantity: 0, expected_unit_cost: 2000, expected_stock_value: 0,
+  }).success).toBe(false);
+  expect(productCostCorrection.safeParse({
+    unit_cost: 1.5, reason: 'Corrected cost', expected_quantity: 0, expected_unit_cost: 2000, expected_stock_value: 0,
+  }).success).toBe(false);
+});
+
 test('same-name contacts remain separate and renaming preserves links and transaction snapshots', () => {
   const contact = { kind: 'Customer', name: 'Same Name', phone: '', email: '', location: '', create: true };
   const first = store.saveContact(contact, owner);
@@ -436,48 +525,6 @@ test('damage consumes purchase quantity, confirmed shortage releases it, and onl
   expect(() => store.receivePurchaseItem(item.id, 1, owner)).toThrow(/exceeds/);
 });
 
-test.skipIf(!!postgresTestSchema)('a version 12 database upgrades without changing its legacy shipment receipt or stock link', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'bizflow-manifest-'));
-  const file = join(directory, 'legacy.sqlite');
-  try {
-    const legacy = new DatabaseSync(file);
-    try {
-      for (const migration of migrations.slice(0, 12)) legacy.exec(migration.sql);
-      legacy.exec(`
-        PRAGMA user_version = 12;
-        INSERT INTO users VALUES ('owner', 'Owner', 'owner@example.test', 'hash', 'admin', '2026-01-01');
-        INSERT INTO contacts VALUES ('c', 'Supplier', 'Supplier', '123', '', 'Kigali');
-        INSERT INTO products (id, sku, name, category, purchase_price, selling_price, quantity, minimum_quantity, supplier, created_at, stock_value)
-          VALUES ('p', 'SKU', 'Ring', 'Ring', 20, 100, 1, 0, 'Supplier', '2026-01-01', 20);
-        INSERT INTO purchases VALUES ('o', 'Supplier', 10, '2026-01-01', '2026-01-01', 'owner', 'RWF', 1000000, '');
-        INSERT INTO purchase_items VALUES ('i', 'o', 'p', 1, 10, 10, 10);
-        INSERT INTO shipments VALUES ('s', 'Legacy', 'Agent', 'Received', '2026-01-01', 'owner');
-        INSERT INTO stock_movements (id, product_id, product_name, type, quantity, movement_date, remaining_stock, reason, actor_id, purchase_item_id)
-          VALUES ('m', 'p', 'Ring', 'Stock In', 1, '2026-01-01', 1, 'Legacy receipt', 'owner', 'i');
-        INSERT INTO shipment_expenses VALUES ('s', 'shipping', 10);
-        INSERT INTO shipment_receipt_items VALUES ('s', 'i', 'm', 10, 10);
-        INSERT INTO money_transactions (id,kind,to_account,amount,reference,actor_id,recorded_at)
-          VALUES ('funds','opening','Cash',1234,'legacy-funds','owner','2026-01-01');
-      `);
-    } finally { legacy.close(); }
-    expect(() => openBusinessDatabase(file)).toThrow(/reviewed schema upgrade/);
-    const upgraded = openBusinessDatabase(file, true);
-    try {
-      const records = new DataStore(() => upgraded);
-      expect(records.getShipments()[0]).toMatchObject({ id: 's', expenses: 10, landed_cost: 20 });
-      expect(records.getPurchases()[0].items[0]).toMatchObject({ received_quantity: 1, reserved_quantity: 0 });
-      expect(records.getContactDirectory()).toContainEqual(expect.objectContaining({ id: 'c', phone: '123' }));
-      expect(records.getAccountBalances()).toContainEqual(expect.objectContaining({ id: 'Cash', currency: 'RWF', balance: 1234 }));
-      expect(records.getContacts()[0].purchases).toEqual([]);
-      expect(records.getUnlinkedContacts()).toContainEqual(expect.objectContaining({ id: 'o', kind: 'purchase' }));
-      expect(upgraded.prepare('SELECT movement_id FROM shipment_receipt_items').get()).toMatchObject({ movement_id: 'm' });
-      expect(upgraded.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-    } finally { upgraded.close(); }
-  } finally {
-    rmSync(directory, { recursive: true, maxRetries: 5 });
-  }
-});
-
 test('receipt captures landed cost and only increases confirmed stock', () => {
   const item = product();
   store.createPurchase('Supplier', [{ product_id: item.id, quantity: 110, unit_cost: 2000 }], owner);
@@ -512,6 +559,91 @@ test('partial collections and transfers remain separate from sales and expenses'
   expect(store.getDashboardStats()).toMatchObject({ total_revenue: 5000, total_expenses: 0, customer_balance: 2000, available_funds: 3000 });
 });
 
+test('reconciliation snapshots, matches and preserves an explained adjustment outside income and expenses', () => {
+  const today = businessDate(new Date());
+  store.recordFinance({ kind: 'opening', account: 'Cash', amount: 5000, reference: 'recon-opening', settled_on: today }, owner);
+  store.recordFinance({ kind: 'expense', account: 'Cash', amount: 1000, reference: 'recon-expense',
+    category: 'Water', settled_on: today }, owner);
+  const reconciliation = store.startReconciliation({
+    action: 'start', account_id: 'Cash', period_start: today, period_end: today, actual_balance: 3500,
+  }, owner);
+  expect(reconciliation).toMatchObject({ opening_balance: 0, system_balance: 4000, actual_balance: 3500,
+    difference: -500, status: 'open', actor_id: owner });
+  const opening = reconciliation.entries.find(row => row.reference === 'manual:recon-opening')!;
+  const expense = reconciliation.entries.find(row => row.description === 'Water')!;
+  expect(expense.reference).toMatch(/^EXP-\d{4}-\d{5}$/);
+  const statementOpening = store.updateReconciliation({
+    action: 'statement', reconciliation_id: reconciliation.id, date: today, reference: 'statement-opening',
+    description: 'Cash counted at opening', direction: 'inflow', amount_minor: 5000,
+  }, owner).entries.find(row => row.reference === 'statement-opening')!;
+  const statementExpense = store.updateReconciliation({
+    action: 'statement', reconciliation_id: reconciliation.id, date: today, reference: 'statement-expense',
+    description: 'Water payment', direction: 'outflow', amount_minor: 1000,
+  }, owner).entries.find(row => row.reference === 'statement-expense')!;
+  expect(() => store.updateReconciliation({
+    action: 'match', reconciliation_id: reconciliation.id, system_entry_id: opening.id,
+    statement_entry_id: statementExpense.id,
+  }, owner)).toThrow(/same signed amount/);
+  store.updateReconciliation({ action: 'match', reconciliation_id: reconciliation.id,
+    system_entry_id: opening.id, statement_entry_id: statementOpening.id }, owner);
+  store.updateReconciliation({ action: 'match', reconciliation_id: reconciliation.id,
+    system_entry_id: expense.id, statement_entry_id: statementExpense.id }, owner);
+  const completed = store.updateReconciliation({ action: 'complete', reconciliation_id: reconciliation.id }, owner);
+  expect(completed.status).toBe('completed');
+  expect(completed.adjustment_id).toBeNull();
+  expect(store.getAccountBalances().find(row => row.id === 'Cash')?.balance).toBe(4000);
+  expect(db.prepare('SELECT COUNT(*) AS count FROM account_reconciliation_adjustments').get()).toMatchObject({ count: 0 });
+
+  const adjusted = store.updateReconciliation({
+    action: 'adjust', reconciliation_id: reconciliation.id, reason: 'Verified cash count variance',
+  }, owner);
+  expect(adjusted).toMatchObject({ status: 'adjusted', difference: -500, adjustment_direction: 'outflow',
+    adjustment_amount_minor: 500, adjustment_reason: 'Verified cash count variance', adjustment_actor_id: owner });
+  expect(store.getAccountBalances().find(row => row.id === 'Cash')?.balance).toBe(3500);
+  expect(store.getDashboardStats()).toMatchObject({ gross_profit_today: 0, total_expenses: 1000, total_profit: -1000 });
+  expect(store.getFinance().transactions.some(row => row.kind === 'reconciliation_adjustment' &&
+    row.reference === `reconciliation-adjustment:${reconciliation.id}`)).toBe(true);
+});
+
+test('reconciliation requires every system transaction to be matched or explained as missing', () => {
+  const today = businessDate(new Date());
+  store.recordFinance({ kind: 'opening', account: 'Cash', amount: 1000, reference: 'recon-unmatched', settled_on: today }, owner);
+  const reconciliation = store.startReconciliation({
+    action: 'start', account_id: 'Cash', period_start: today, period_end: today, actual_balance: 1000,
+  }, owner);
+  expect(() => store.updateReconciliation({
+    action: 'complete', reconciliation_id: reconciliation.id,
+  }, owner)).toThrow(/Match or explain/);
+  const entry = reconciliation.entries.find(row => row.entry_type === 'system')!;
+  const completed = store.updateReconciliation({
+    action: 'missing', reconciliation_id: reconciliation.id, system_entry_id: entry.id,
+    reason: 'No matching provider record',
+  }, owner);
+  expect(completed.entries[0]).toMatchObject({ status: 'missing', notes: 'No matching provider record' });
+  expect(store.updateReconciliation({ action: 'complete', reconciliation_id: reconciliation.id }, owner).status).toBe('completed');
+});
+
+test('foreign-currency reconciliation adjustments use the approved captured rate', () => {
+  const today = businessDate(new Date());
+  const usd = store.createAccount('USD reserve', 'Bank Transfer', owner, 'USD').id;
+  store.recordFinance({ kind: 'opening', account: usd, amount: 1000, rate: 1300000000,
+    reference: 'recon-usd-opening', settled_on: today }, owner);
+  const reconciliation = store.startReconciliation({
+    action: 'start', account_id: usd, period_start: today, period_end: today, actual_balance: 1200,
+  }, owner);
+  const entry = reconciliation.entries.find(row => row.entry_type === 'system')!;
+  store.updateReconciliation({ action: 'missing', reconciliation_id: reconciliation.id,
+    system_entry_id: entry.id, reason: 'Provider statement variance' }, owner);
+  store.updateReconciliation({ action: 'complete', reconciliation_id: reconciliation.id }, owner);
+  const adjusted = store.updateReconciliation({
+    action: 'adjust', reconciliation_id: reconciliation.id, reason: 'Verified provider statement',
+    rate_micros: 1300000000,
+  }, owner);
+  expect(adjusted).toMatchObject({ adjustment_direction: 'inflow', adjustment_amount_minor: 200,
+    adjustment_amount_rwf: 2600, adjustment_rate_micros: 1300000000 });
+  expect(store.getAccountBalances().find(row => row.id === usd)?.balance).toBe(1200);
+});
+
 test('an online order changes inventory only once on confirmation', () => {
   const item = product(2);
   const order = store.createOnlineOrder('Customer', 'Phone', 'WhatsApp', [{ product_id: item.id, quantity: 1 }], owner);
@@ -540,30 +672,18 @@ test('returns credit outstanding debt and refund excess payment once', () => {
   expect(store.getProductById(stock.id)).toMatchObject({ quantity: 1, stock_value: 2000 });
 });
 
-test.skipIf(!!postgresTestSchema)('schema and records survive a database reopen', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'bizflow-'));
-  const file = join(directory, 'business.sqlite');
+test('records persist across PostgreSQL connections', () => {
+  const actor = owner;
+  store.recordFinance({ kind:'opening',account:'Cash',amount:2000,reference:'opening-persist' },actor);
+  store.recordExpense(expenseInput.parse({ request_key:randomUUID(),account:'Cash',amount:750,category:'Water',settled_on:'2020-07-10' }),actor);
+  const reopened = createPostgresTestDatabase();
   try {
-    const first = openBusinessDatabase(file);
-    try {
-      const initial = new DataStore(() => first);
-      const actor = initial.provisionOwner('Owner', 'owner@example.test', 'temporary-testing-password');
-      initial.recordFinance({ kind:'opening',account:'Cash',amount:2000,reference:'opening-persist' },actor);
-      initial.recordExpense(expenseInput.parse({ request_key:randomUUID(),account:'Cash',amount:750,category:'Water',settled_on:'2020-07-10' }),actor);
-    } finally {
-      first.close();
-    }
-    const reopened = openBusinessDatabase(file);
-    try {
-      const persisted = new DataStore(() => reopened);
-      expect(persisted.getUserByEmail('OWNER@example.test')?.name).toBe('Owner');
-      expect(persisted.getAccountBalances().find(account => account.id === 'Cash')?.balance).toBe(1250);
-      expect(persisted.getExpenses(expenseFilters.parse({ category:'Water' })).totals).toEqual({ count:1,amount:750 });
-    } finally {
-      reopened.close();
-    }
+    const persisted = new DataStore(() => reopened);
+    expect(persisted.getUserByEmail('OWNER@example.test')?.name).toBe('Owner');
+    expect(persisted.getAccountBalances().find(account => account.id === 'Cash')?.balance).toBe(1250);
+    expect(persisted.getExpenses(expenseFilters.parse({ category:'Water' })).totals).toEqual({ count:1,amount:750 });
   } finally {
-    rmSync(directory, { recursive: true, maxRetries: 5 });
+    reopened.close();
   }
 });
 

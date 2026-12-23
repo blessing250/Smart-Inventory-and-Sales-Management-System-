@@ -1,43 +1,60 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { Client } from 'pg';
 import bcrypt from 'bcryptjs';
-import { migrations } from '../backend/database/business-schema.ts';
+import { BUSINESS_SCHEMA_VERSION } from '../backend/database/schema-version.ts';
 import { newPassword } from '../shared/validation/recovery-input.ts';
-import { verifyDatabase } from './database.mjs';
 
 try {
-  const [filename, confirmation] = process.argv.slice(2);
-  if (!filename || !isAbsolute(filename) || confirmation !== '--service-stopped-and-backup-verified') {
-    throw new Error('Provide an absolute database path and confirm the stopped service and verified backup.');
+  const [confirmation] = process.argv.slice(2);
+  if (confirmation !== '--service-stopped-and-backup-verified') {
+    throw new Error('Confirm the stopped service and verified PostgreSQL backup.');
   }
   if (process.stdin.isTTY) throw new Error('Pipe a password from a masked prompt.');
   const password = newPassword.safeParse(readFileSync(0, 'utf8').replace(/\r?\n$/, ''));
   if (!password.success) throw new Error('Use at least 12 characters and at most 72 UTF-8 bytes.');
-  if (verifyDatabase(filename) !== migrations.length) throw new Error('Apply the approved schema upgrade before recovering the owner.');
 
-  const hash = bcrypt.hashSync(password.data, 12);
-  const db = new DatabaseSync(filename);
+  const connectionString = process.env.DATABASE_URL;
+  const schema = process.env.BIZFLOW_POSTGRES_SCHEMA;
+  if (!connectionString || !/^postgres(?:ql)?:\/\//i.test(connectionString)) {
+    throw new Error('Set DATABASE_URL to the BizFlow PostgreSQL database.');
+  }
+  if (!schema || !/^[a-z][a-z0-9_]{0,47}$/.test(schema) || schema.startsWith('pg_')) {
+    throw new Error('Set a valid BIZFLOW_POSTGRES_SCHEMA.');
+  }
+
+  const db = new Client({ connectionString, connectionTimeoutMillis: 5000, statement_timeout: 10000 });
   try {
-    db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
+    await db.connect();
+    await db.query(`SET search_path TO pg_catalog, "${schema}"; SET TIME ZONE 'UTC'`);
+    await db.query('BEGIN');
     try {
-      const owners = db.prepare("SELECT id FROM users WHERE role='admin'").all();
+      await db.query('SELECT pg_advisory_xact_lock(hashtext($1), 0)', [schema]);
+      const { rows: versions } = await db.query('SELECT version FROM bizflow_schema_version');
+      if (versions.length !== 1 || Number(versions[0].version) !== BUSINESS_SCHEMA_VERSION) {
+        throw new Error('Apply the approved PostgreSQL schema migration before recovering the owner.');
+      }
+
+      const { rows: owners } = await db.query("SELECT id FROM users WHERE role='admin' FOR UPDATE");
       if (owners.length !== 1) throw new Error('Expected exactly one existing owner.');
-      const { id } = owners[0];
-      db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hash, id);
-      db.prepare('DELETE FROM password_resets WHERE owner_id=?').run(id);
-      db.prepare('INSERT INTO audit_log VALUES (?,?,?,?,?)').run(randomUUID(), id, 'owner.password_recovered_offline', id, new Date().toISOString());
-      db.exec('COMMIT');
+      const ownerId = owners[0].id;
+      const hash = bcrypt.hashSync(password.data, 12);
+      await db.query('UPDATE users SET password_hash=$1 WHERE id=$2', [hash, ownerId]);
+      await db.query('DELETE FROM password_resets WHERE owner_id=$1', [ownerId]);
+      await db.query('INSERT INTO audit_log VALUES ($1,$2,$3,$4,$5)',
+        [randomUUID(), ownerId, 'owner.password_recovered_offline', ownerId, new Date().toISOString()]);
+      await db.query('COMMIT');
     } catch (error) {
-      db.exec('ROLLBACK');
+      await db.query('ROLLBACK').catch(() => {});
       throw error;
     }
   } finally {
-    db.close();
+    await db.end();
   }
   console.log('Owner password changed and prior sessions invalidated.');
 } catch (error) {
-  console.error(error.code ? 'Database recovery failed. Verify permissions, integrity and service status.' : error.message);
+  console.error(error !== null && typeof error === 'object' && 'code' in error
+    ? 'Database recovery failed. Verify PostgreSQL permissions, schema version and service status.'
+    : error instanceof Error ? error.message : 'Database recovery failed.');
   process.exitCode = 1;
 }

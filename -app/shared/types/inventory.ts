@@ -33,12 +33,28 @@ export interface Product {
   created_at: string;
 }
 
+export interface ProductCostCorrection {
+  id: string;
+  product_id: string;
+  quantity_at_correction: number;
+  old_unit_cost: number;
+  new_unit_cost: number;
+  old_stock_value: number;
+  new_stock_value: number;
+  value_delta: number;
+  reason: string;
+  actor_id: string;
+  actor_name: string;
+  recorded_at: string;
+}
+
 // Purchase types
 export interface Purchase {
   currency?: 'RWF' | 'CNY' | 'USD';
   rate_micros?: number;
   invoice_reference?: string;
   id: string;
+  purchase_no: string;
   supplier_name: string;
   total_amount: number;
   purchase_date: string;
@@ -58,6 +74,7 @@ export interface PurchaseItem {
 export interface Sale {
   channel?: string;
   id: string;
+  sale_no: string;
   customer_name: string | null;
   total_amount: number;
   payment_method: 'Cash' | 'Mobile Money' | 'Bank Transfer' | 'Credit';
@@ -78,6 +95,8 @@ export interface SaleItem {
 export interface Payment {
   reversed?: number;
   id: string;
+  payment_no: string;
+  provider_reference?: string | null;
   sale_id: string;
   reference_number: string;
   amount: number;

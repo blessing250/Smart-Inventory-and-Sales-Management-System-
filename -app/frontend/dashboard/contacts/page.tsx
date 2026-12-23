@@ -7,11 +7,11 @@ import type { Sale, Purchase } from '@/shared/types/inventory';
 import { ContactSelect } from '@/frontend/components/contact-select';
 
 type Contact = {
-  id: string; name: string; kind: string; phone: string; email: string; location: string; balance: number;
+  id: string; contact_no: string | null; name: string; kind: string; phone: string; email: string; location: string; balance: number;
   sales: Sale[]; purchases: Purchase[]; orders: { id: string; status: string; source: string }[];
 };
 const field = 'block w-full rounded border p-2 dark:bg-gray-800';
-type Unlinked = { id: string; kind: 'sale' | 'purchase' | 'order'; name: string; recorded_at: string };
+type Unlinked = { id: string; reference: string; kind: 'sale' | 'purchase' | 'order'; name: string; recorded_at: string };
 
 export default function ContactsPage() {
   const [contacts, setContacts] = useState<Contact[]>();
@@ -21,6 +21,7 @@ export default function ContactsPage() {
   const [unlinked, setUnlinked] = useState<Unlinked[]>([]);
   const [transaction, setTransaction] = useState('');
   const [contact, setContact] = useState('');
+  const [query, setQuery] = useState('');
   useEffect(() => { readBusiness<Contact[]>('/api/contacts').then(setContacts).catch(error => setMessage(error.message)); }, []);
   useEffect(() => {
     readBusiness<Unlinked[]>('/api/contacts?view=unlinked').then(setUnlinked).catch(error => setMessage(error.message));
@@ -86,20 +87,23 @@ export default function ContactsPage() {
           setTransaction(event.target.value);
           setContact('');
         }}><option value="">Choose a transaction</option>
-          {unlinked.map(row => <option key={row.id} value={row.id}>{row.kind} · {row.name} · {row.recorded_at.slice(0, 10)} · {row.id.slice(0, 8)}</option>)}
+          {unlinked.map(row => <option key={row.id} value={row.id}>{row.kind} · {row.name} · {row.recorded_at.slice(0, 10)} · {row.reference}</option>)}
         </select></label>
         {selectedTransaction && <ContactSelect key={selectedTransaction.id} kind={selectedTransaction.kind === 'purchase' ? 'Supplier' : 'Customer'}
           value={contact} onChange={setContact} required />}
         <button disabled={busy || !contact} className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50">Link transaction</button>
       </form>}
+      {contacts && <label className="block">Search contacts<input type="search" value={query} onChange={event => setQuery(event.target.value)}
+        className={`${field} mt-1`} placeholder="Name, contact number, phone or email" /></label>}
       {contacts?.length === 0 && <p>No contacts registered.</p>}
-      {contacts?.map(contact => (
+      {contacts?.filter(row => `${row.contact_no ?? ''} ${row.name} ${row.phone} ${row.email} ${row.location}`.toLowerCase().includes(query.trim().toLowerCase())).map(contact => (
         <details key={contact.id} className="rounded-lg bg-white p-5 shadow dark:bg-gray-800">
-          <summary className="cursor-pointer font-semibold">{contact.name} · {contact.kind} {contact.kind !== 'Agent' && <>· Outstanding {formatRwf(contact.balance)}</>}</summary>
+          <summary className="cursor-pointer font-semibold">{contact.name} · {contact.kind}
+            {contact.contact_no && <> · {contact.contact_no}</>}{contact.kind !== 'Agent' && <> · Outstanding {formatRwf(contact.balance)}</>}</summary>
           <p className="py-2">{[contact.phone, contact.email, contact.location].filter(Boolean).join(' · ')}</p>
           <button className="underline" onClick={() => setSelection(contact)}>Edit contact details</button>
-          {contact.sales.length > 0 && <><h2 className="mt-3 font-medium">Sales</h2><ul>{contact.sales.map(row => <li key={row.id}>{new Date(row.sale_date).toLocaleDateString()} · {formatRwf(row.total_amount)}</li>)}</ul></>}
-          {contact.purchases.length > 0 && <><h2 className="mt-3 font-medium">Purchases</h2><ul>{contact.purchases.map(row => <li key={row.id}>{new Date(row.purchase_date).toLocaleDateString()} · {formatRwf(row.total_amount)}</li>)}</ul></>}
+          {contact.sales.length > 0 && <><h2 className="mt-3 font-medium">Sales</h2><ul>{contact.sales.map(row => <li key={row.id}>{row.sale_no} · {new Date(row.sale_date).toLocaleDateString()} · {formatRwf(row.total_amount)}</li>)}</ul></>}
+          {contact.purchases.length > 0 && <><h2 className="mt-3 font-medium">Purchases</h2><ul>{contact.purchases.map(row => <li key={row.id}>{row.purchase_no} · {new Date(row.purchase_date).toLocaleDateString()} · {formatRwf(row.total_amount)}</li>)}</ul></>}
           {contact.orders.length > 0 && <><h2 className="mt-3 font-medium">Online orders</h2><ul>{contact.orders.map(row => <li key={row.id}>{row.source} · {row.status}</li>)}</ul></>}
         </details>
       ))}

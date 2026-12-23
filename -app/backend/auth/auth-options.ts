@@ -4,7 +4,7 @@ import bcrypt from 'bcryptjs';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { dataStore } from '@/backend/database/data-store';
-import { SchemaUpgradeRequired } from '../database/business-db';
+import { databaseUpgradeMessage } from '../database/business-db';
 import { ownerSessionStamp, validOwnerSession } from './owner-session';
 
 const loginSchema = z.object({
@@ -48,7 +48,7 @@ export const authOptions: NextAuthOptions = {
             stamp: ownerSessionStamp(user),
           };
         } catch (error) {
-          if (error instanceof SchemaUpgradeRequired) throw new Error('SchemaUpgradeRequired');
+          if (databaseUpgradeMessage(error)) throw new Error('SchemaUpgradeRequired');
           if (!(error instanceof z.ZodError)) {
             console.error(JSON.stringify({ event: 'auth.credentials_check_failed', time: new Date().toISOString() }));
           }

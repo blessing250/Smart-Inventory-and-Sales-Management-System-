@@ -37,19 +37,20 @@ port.on('message', async ({ sql, params, signal }) => {
   try {
     await (connection ??= connect());
     if (connectionError) throw connectionError;
-    if (sql === 'BEGIN IMMEDIATE') {
-      await client.query('BEGIN');
-      try {
-        await client.query('SELECT pg_advisory_xact_lock(hashtext($1), 0)', [schema]);
-      } catch (error) {
-        await client.query('ROLLBACK').catch(() => {});
-        throw error;
+    if (sql === 'BEGIN' || sql === 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY') {
+      await client.query(sql);
+      if (sql === 'BEGIN') {
+        try {
+          await client.query('SELECT pg_advisory_xact_lock(hashtext($1), 0)', [schema]);
+        } catch (error) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw error;
+        }
       }
       port.postMessage({ rows: [] });
     } else {
-      const query = sql === 'BEGIN DEFERRED' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : sql;
       const args = params.map(value => value instanceof Uint8Array ? Buffer.from(value) : value);
-      const result = await client.query(query, args);
+      const result = await client.query(sql, args);
       const { rows } = Array.isArray(result) ? result.at(-1) : result;
       port.postMessage({ rows: rows.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'rowid')
         .map(([key, value]) => [key, typeof value === 'boolean' ? Number(value) : value]))) });

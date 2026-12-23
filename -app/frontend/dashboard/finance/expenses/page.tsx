@@ -219,13 +219,14 @@ export default function ExpensesPage() {
           <ul>{data.groups.map(group => <li key={group.category}>{group.category} · {formatRwf(group.amount)}</li>)}</ul></details>}
         {!data.rows.length ? <p>No expenses match these filters.</p> : <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead><tr>{['Date','Category','Account','Amount','Status','Details'].map(title => <th scope="col" key={title} className="p-2">{title}</th>)}</tr></thead>
+            <thead><tr>{['Date','Expense No.','Category','Account','Amount','Status','Details'].map(title => <th scope="col" key={title} className="p-2">{title}</th>)}</tr></thead>
             <tbody>{data.rows.map(row => <tr key={row.id} className="border-t">
-              <td className="whitespace-nowrap p-2">{businessDate(row.effective_at)}</td><td className="p-2">{row.category}</td>
+              <td className="whitespace-nowrap p-2">{businessDate(row.effective_at)}</td><td className="p-2 font-medium">{row.expense_no}</td>
+              <td className="p-2">{row.category}</td>
               <td className="p-2">{row.account}</td><td className="whitespace-nowrap p-2">{formatNative(row.native_amount,row.currency)}</td>
               <td className="p-2">{row.status}</td><td className="p-2"><details>
                 <summary className="cursor-pointer underline">View details</summary>
-                <p>{row.reference} · {row.actor}</p>
+                <p>{row.expense_no} · {row.actor}</p>
                 <p>{[row.details?.description,row.details?.payee,row.details?.receipt,row.details?.related,row.reversal_reason].filter(Boolean).join(' · ')}</p>
                 {row.attachments.length > 0 && <ul>
                   {row.attachments.map(file => <li key={file.id}>

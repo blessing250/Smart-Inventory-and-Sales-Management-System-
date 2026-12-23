@@ -11,7 +11,7 @@ export const GET = ownerRoute(request => {
   const pdf = businessPdf('Sales receipt', settings.name);
   if (settings.address) pdf.paragraph(settings.address);
   if (settings.phone) pdf.paragraph(settings.phone);
-  pdf.paragraph(`Receipt reference: ${sale.id}`);
+  pdf.paragraph(`Sale No.: ${sale.sale_no}`);
   pdf.paragraph(new Intl.DateTimeFormat('en-RW', { timeZone: 'Africa/Kigali', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(sale.sale_date)));
   pdf.paragraph(`Customer: ${sale.customer_name || 'Walk-in customer'}`);
   pdf.table('Items', [
@@ -26,11 +26,12 @@ export const GET = ownerRoute(request => {
   ]);
   pdf.highlight('Balance due', formatRwf(sale.balance));
   if (sale.payments.length) pdf.table('Payment details', [
-    { title: 'Payment method', weight: 1.1 }, { title: 'Account', weight: 1.2 },
-    { title: 'Reference', weight: 1.8 }, { title: 'Amount', right: true, weight: 1.15 },
-  ], sale.payments.map(payment => [payment.method, payment.name, payment.reference_number, formatRwf(payment.amount)]));
+    { title: 'Payment No.', weight: 1.3 }, { title: 'Payment method', weight: 1.1 },
+    { title: 'Account', weight: 1.2 }, { title: 'Provider Transaction Reference', weight: 1.8 },
+    { title: 'Amount', right: true, weight: 1.15 },
+  ], sale.payments.map(payment => [payment.payment_no, payment.method, payment.name, payment.provider_reference ?? '', formatRwf(payment.amount)]));
   if (settings.receipt_footer) pdf.paragraph(settings.receipt_footer);
   return new NextResponse(pdf.finish(), {
-    headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="receipt-${sale.id}.pdf"` },
+    headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="receipt-${sale.sale_no}.pdf"` },
   });
 });

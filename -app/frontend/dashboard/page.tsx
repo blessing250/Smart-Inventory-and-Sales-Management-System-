@@ -18,7 +18,7 @@ import { formatNative } from '@/shared/finance/native-display';
 import type { Currency } from '@/shared/finance/settlement-money';
 import type { DashboardStats, Product, Purchase, Sale } from '@/shared/types/inventory';
 
-type Activity = { id: string; kind: string; amount: number; recorded_at: string; category: string | null };
+type Activity = { id: string; kind: string; amount: number; recorded_at: string; category: string | null; display_reference: string };
 
 const emptyStats: DashboardStats = {
   total_products: 0,
@@ -99,6 +99,7 @@ export default function DashboardPage() {
     { label: 'Pending shipments', value: String(statsData.pending_shipments), icon: ShoppingBasket, change: 'Planned and in transit' },
     { label: 'Unresolved shipment exceptions', value: String(statsData.unresolved_shipments), icon: AlertTriangle, change: 'Damage and shortage cases' },
     { label: 'Gross profit today', value: formatRwf(statsData.gross_profit_today), icon: TrendingUp, change: 'After cost of goods sold' },
+    { label: 'Operating result today', value: formatRwf(statsData.total_profit), icon: TrendingUp, change: 'Gross profit minus operating expenses' },
   ];
 
   return (
@@ -261,7 +262,7 @@ export default function DashboardPage() {
             {sales.map((sale) => (
               <div key={sale.id} className="p-6 flex items-center justify-between gap-4">
                 <div>
-                  <p className="font-medium text-gray-900 dark:text-white">{sale.id}</p>
+                  <p className="font-medium text-gray-900 dark:text-white">{sale.sale_no}</p>
                   <p className="text-sm text-gray-600 dark:text-gray-400">
                     {sale.customer_name || 'Walk-in'} via {sale.payment_method}
                   </p>
@@ -277,14 +278,14 @@ export default function DashboardPage() {
           <h2 className="font-semibold">Recent purchases</h2>
           {!purchases.length && <p className="py-3 text-sm">No purchases recorded.</p>}
           <ul className="divide-y divide-gray-200 dark:divide-gray-700">{purchases.map(row => <li className="flex justify-between gap-3 py-3" key={row.id}>
-            <span>{row.supplier_name} · {new Date(row.purchase_date).toLocaleDateString()}</span><span>{formatRwf(row.total_amount)}</span>
+            <span>{row.purchase_no} · {row.supplier_name} · {new Date(row.purchase_date).toLocaleDateString()}</span><span>{formatRwf(row.total_amount)}</span>
           </li>)}</ul>
         </section>
         <section className="rounded-lg bg-white p-6 shadow dark:bg-gray-800">
           <h2 className="font-semibold">Recent financial activity</h2>
           {!activities.length && <p className="py-3 text-sm">No financial activity recorded.</p>}
           <ul className="divide-y divide-gray-200 dark:divide-gray-700">{activities.map(row => <li className="flex justify-between gap-3 py-3" key={row.id}>
-            <span>{row.category || row.kind.replaceAll('_', ' ')} · {new Date(row.recorded_at).toLocaleDateString()}</span><span>{formatRwf(row.amount)}</span>
+            <span>{row.display_reference} · {row.category || row.kind.replaceAll('_', ' ')} · {new Date(row.recorded_at).toLocaleDateString()}</span><span>{formatRwf(row.amount)}</span>
           </li>)}</ul>
         </section>
       </div>

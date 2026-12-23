@@ -1,7 +1,8 @@
 import { join } from 'node:path';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
-import type { SQLInputValue } from 'node:sqlite';
-import { migrations } from './business-schema';
+import { BUSINESS_SCHEMA_VERSION } from './schema-version';
+
+export type SqlParameter = null | string | number | bigint | boolean | Uint8Array | Date;
 
 type QueryReply = { rows: Record<string, unknown>[] } | { error: { code?: string; position?: string } };
 
@@ -27,7 +28,7 @@ export class PostgresDatabase {
     this.port = channel.port1;
     this.worker = new Worker(join(process.cwd(), 'backend/database/postgres-worker.mjs'), {
       transferList: [channel.port2],
-      workerData: { port: channel.port2, connectionString, schema, version: migrations.length },
+      workerData: { port: channel.port2, connectionString, schema, version: BUSINESS_SCHEMA_VERSION },
     });
     this.worker.on('error', () => this.close());
     this.worker.unref();
@@ -41,7 +42,7 @@ export class PostgresDatabase {
     void this.worker.terminate();
   }
 
-  private query(sql: string, params: SQLInputValue[]) {
+  private query(sql: string, params: SqlParameter[]) {
     if (this.closed) throw new Error('PostgreSQL connection closed.');
     const signal = new SharedArrayBuffer(4);
     this.port.postMessage({ sql, params, signal });
@@ -64,9 +65,9 @@ export class PostgresDatabase {
   prepare(sql: string) {
     const query = postgresQuery(sql);
     return {
-      all: (...params: SQLInputValue[]) => this.query(query, params),
-      get: (...params: SQLInputValue[]) => this.query(query, params)[0],
-      run: (...params: SQLInputValue[]) => { this.query(query, params); },
+      all: (...params: SqlParameter[]) => this.query(query, params),
+      get: (...params: SqlParameter[]) => this.query(query, params)[0],
+      run: (...params: SqlParameter[]) => { this.query(query, params); },
     };
   }
 }

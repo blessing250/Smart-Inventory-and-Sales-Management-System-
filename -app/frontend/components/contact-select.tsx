@@ -3,11 +3,11 @@
 import { useEffect, useState } from 'react';
 import { readBusiness } from '@/frontend/lib/business-client';
 
-type Contact = { id: string; kind: string; name: string; phone: string; email: string; location: string };
+type Contact = { id: string; contact_no?: string | null; kind: string; name: string; phone: string; email: string; location: string };
 type ContactKind = 'Customer' | 'Supplier';
 export type ContactDirectory = {
   list: (kind: ContactKind) => Promise<Contact[]>;
-  create: (kind: ContactKind, name: string, phone: string) => Promise<{ id: string }>;
+  create: (kind: ContactKind, name: string, phone: string) => Promise<{ id: string; contact_no?: string | null }>;
 };
 
 export function ContactSelect({ kind, value, onChange, required = false, directory }: {
@@ -31,7 +31,7 @@ export function ContactSelect({ kind, value, onChange, required = false, directo
     setSaving(true);
     setError('');
     try {
-      let result: { id: string };
+      let result: { id: string; contact_no?: string | null };
       if (directory) {
         result = await directory.create(kind, name, phone);
       } else {
@@ -41,7 +41,7 @@ export function ContactSelect({ kind, value, onChange, required = false, directo
         if (!response.ok) throw new Error(body.error || 'Unable to save contact.');
         result = body;
       }
-      setContacts(current => [...current, { id: result.id, kind, name: name.trim(), phone, email: '', location: '' }]);
+      setContacts(current => [...current, { id: result.id, contact_no: result.contact_no, kind, name: name.trim(), phone, email: '', location: '' }]);
       onChange(result.id);
       setName('');
       setPhone('');
@@ -50,7 +50,7 @@ export function ContactSelect({ kind, value, onChange, required = false, directo
     finally { setSaving(false); }
   }
   const matches = contacts.filter(contact => contact.kind === kind && (contact.id === value ||
-    `${contact.name} ${contact.phone} ${contact.email} ${contact.location}`.toLowerCase().includes(query.trim().toLowerCase())));
+    `${contact.contact_no ?? ''} ${contact.name} ${contact.phone} ${contact.email} ${contact.location}`.toLowerCase().includes(query.trim().toLowerCase())));
   return <div className="space-y-2 text-sm">
     <label className="block">Search saved {kind.toLowerCase()}s
       <input type="search" value={query} onChange={event => {
@@ -67,7 +67,7 @@ export function ContactSelect({ kind, value, onChange, required = false, directo
       className="mt-2 block w-full rounded-lg border border-gray-300 bg-white px-3 py-2 dark:border-gray-600 dark:bg-gray-800">
       <option value="">{required ? 'Choose a contact' : 'Enter a name manually'}</option>
       {matches.map(contact => <option key={contact.id} value={contact.id}>
-        {contact.name} · {contact.phone || contact.email || contact.location || 'Contact'} · {contact.id.slice(0, 8)}
+        {contact.name} · {contact.contact_no || contact.phone || contact.email || contact.location || 'Contact'}
       </option>)}
     </select>
     </label>

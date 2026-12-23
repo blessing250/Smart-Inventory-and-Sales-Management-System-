@@ -6,7 +6,10 @@ const sale = z.object({ customer_name: z.string().trim().max(200).nullish(), pay
   paid_amount: money.optional(), channel: z.string().trim().min(1).max(100).default('Physical shop'),
   request_key: z.uuid().optional(),
   payments: z.array(z.object({ method: method.exclude(['Credit']), amount: money.min(1), account: z.string().min(1),
-    reference_number: z.string().trim().min(1).max(100).optional() })).max(10).optional(),
+    reference_number: z.string().trim().min(1).max(100).optional(),
+    provider_reference: z.string().trim().min(1).max(100).optional() })
+    .refine(input => !input.reference_number || !input.provider_reference || input.reference_number === input.provider_reference,
+      'Enter one provider transaction reference.')).max(10).optional(),
   customer_id: z.string().min(1).optional(),
   items: z.array(line.extend({ unit_discount: money.optional() })).min(1).max(100) })
   .refine(input => !input.payments || (!!input.request_key && input.paid_amount === undefined), 'Mixed checkout requires a retry key and individual payment amounts.');

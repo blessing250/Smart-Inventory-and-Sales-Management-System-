@@ -253,7 +253,7 @@ export default function PurchasesPage() {
           <table className="w-full">
             <thead className="bg-gray-50 dark:bg-gray-700">
               <tr>
-                {['Purchase ID', 'Supplier', 'Date', 'Total Amount', 'Receiving'].map((heading) => (
+                {['Purchase No.', 'Supplier', 'Date', 'Total Amount', 'Receiving'].map((heading) => (
                   <th key={heading} className="px-6 py-3 text-left text-sm font-semibold">{heading}</th>
                 ))}
               </tr>
@@ -261,7 +261,7 @@ export default function PurchasesPage() {
             <tbody>
               {purchases.map((purchase) => (
                 <tr key={purchase.id} className="border-t border-gray-200 dark:border-gray-700">
-                  <td className="px-6 py-4 font-medium">{purchase.id}</td>
+                  <td className="px-6 py-4 font-medium">{purchase.purchase_no}</td>
                   <td className="px-6 py-4">{purchase.supplier_name}<p>{purchase.invoice_reference}</p><p>{purchase.currency ?? 'RWF'} · {Number(purchase.rate_micros ?? 1000000) / 1000000} RWF per unit</p></td>
                   <td className="px-6 py-4">{new Date(purchase.purchase_date).toLocaleDateString()}</td>
                   <td className="px-6 py-4 font-semibold">{formatRwf(purchase.total_amount)}</td>

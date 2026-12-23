@@ -1,15 +1,15 @@
 # BizFlow Jewelry
 
-Owner workspace for a Kigali jewelry import and retail business. The local Next.js setup runs on SQLite. The optional PostgreSQL snapshot workflow is documented separately.
+Owner workspace for a Kigali jewelry import and retail business. PostgreSQL is the only supported application database.
 
 ## Code layout
 
 - `frontend/` contains feature pages, components, styles and browser API clients.
 - `backend/api/` contains API handlers. `backend/auth/` handles sign-in, sessions and recovery. `backend/database/` holds business transactions, queries and schema migrations. `backend/reports/` builds report data and PDFs. `backend/http/` validates request bodies and uploads.
 - `shared/types/`, `shared/validation/` and `shared/finance/` hold the data contracts, input schemas and calculations used across the app.
-- `app/` contains Next.js route entry points. `scripts/` contains the backup, owner recovery and PostgreSQL export commands.
+- `app/` contains Next.js route entry points. `scripts/` contains PostgreSQL owner recovery commands. Use PostgreSQL tooling for database backups.
 
-See [PostgreSQL and pgAdmin](docs/POSTGRESQL.md) for importing a snapshot, connecting the app, and inspecting the database.
+See [PostgreSQL and pgAdmin](docs/POSTGRESQL.md) for database configuration, migrations, backup and restore, and test setup.
 
 ## Run locally
 
@@ -21,17 +21,17 @@ NEXTAUTH_SECRET=<generated random secret>
 BIZFLOW_OWNER_EMAIL=<owner email>
 BIZFLOW_OWNER_NAME=<owner name>
 BIZFLOW_OWNER_PASSWORD=<initial password, at least 12 characters and at most 72 bytes>
-# Optional. The default is data/bizflow.sqlite relative to this app.
-# BIZFLOW_DB_PATH=
+DATABASE_URL=<private PostgreSQL connection string>
+BIZFLOW_POSTGRES_SCHEMA=<BizFlow PostgreSQL schema>
 ```
 
-Run `pnpm dev` and sign in with the configured owner credentials. The first successful sign-in creates the owner and persists the password hash. Remove the initial password from the environment afterward and restart the application. A fresh database initializes on first access.
+Restore or provision a PostgreSQL schema at the release's required version before starting the application. Run `pnpm dev` and sign in with the configured owner credentials. The first successful sign-in creates the owner in the existing schema. Remove the initial password from the environment afterward and restart the application.
 
-Use the [backup and restore runbook](docs/BACKUP_AND_RESTORE.md) to upgrade an existing database. Production upgrades require an explicitly migrated, verified copy. Disposable development databases support the `BIZFLOW_ALLOW_SCHEMA_UPGRADE=1` opt-in.
+Use the [PostgreSQL backup and restore runbook](docs/BACKUP_AND_RESTORE.md) for protected backups, restores and schema upgrades. The application does not create or upgrade schemas automatically.
 
-The app uses `BIZFLOW_DB_PATH` for live data. Keep any prototype database files separate. The [assessment](docs/PROJECT_ASSESSMENT.md) describes what needs to be reconciled for an import.
+The login page includes **Forgot password?** for the registered owner. [Account recovery setup](docs/ACCOUNT_RECOVERY.md) covers verified email, SMTP, local testing, and recovery when the registered mailbox is unavailable.
 
-The login page includes **Forgot password?** for the registered SQLite owner. [Account recovery setup](docs/ACCOUNT_RECOVERY.md) covers verified email, SMTP, local testing, and recovery when the registered mailbox is unavailable. Existing databases need the approved migration to schema 24.
+Business records retain their UUIDs for internal links. The application also displays searchable Payment, Sale, Purchase, Shipment, Expense, Customer and Supplier numbers; provider transaction references remain separate. Release 27 requires the reviewed PostgreSQL migration `scripts/migrations/postgres/v26-to-v27-business-reference-numbers.sql` to be applied explicitly to each database after a verified backup. Application startup does not migrate the schema.
 
 ## Verify
 
@@ -66,6 +66,7 @@ The routes below are available to a signed-in owner. Writes return a JSON result
 | `/api/payments` | List or record completed customer payments against a sale. |
 | `/api/finance` | List native balances and RWF reporting activity. POST creates or disables accounts and records openings, same-currency transfers, exchanges, expenses and settlements. PUT reverses eligible postings. Foreign `amount`, `received`, `fee`, and `payable_minor` use cents or fen. `rate` is RWF per major unit multiplied by 1,000,000. `settled_on` is an optional Kigali date. |
 | `/api/finance/expenses` | Post an operating expense using a stable request key, or list filtered expense history, category totals, recent categories and account balances. |
+| `/api/finance/reconciliation` | Owner-only account reconciliation. GET lists account history or a reconciliation by ID. POST starts a snapshot, adds statement lines, matches equal signed native amounts, marks missing system entries with an explanation, completes the reconciliation, or posts an explicitly approved and reasoned account-only adjustment. |
 | `/api/history` | Owner-only page and count for products, stock, purchases, shipments, receipts, sales, contacts, orders, finance, and audit. Supports search, type, dates, sorting and account filters, with a page size capped at 100. |
 | `/api/contacts`, `/api/settings` | Manage contact IDs and review unlinked transactions. Manage business, receipt and owner details, category and channel suggestions, payment labels and purchase-rate defaults. |
 | `/api/dashboard`, `/api/reports`, `/api/reports/export` | Read the dashboard or a report. Operational reports accept `report`, `q`, and `sort`. Dated reports accept inclusive Kigali `start` and `end` dates in YYYY-MM-DD format. Export accepts `format=pdf` or `format=excel` and uses the same filters. |
@@ -75,6 +76,8 @@ The routes below are available to a signed-in owner. Writes return a JSON result
 From Shipments, open **Review damage, shortages and claims** to resolve receiving discrepancies. Review the quantity held and recorded cost before choosing a settlement or loss. The claim workflow separates approval from posting. Cash compensation currently posts to RWF accounts.
 
 In Finance, add an account with its native currency before recording an opening balance. Use **Exchange currencies** when the source and destination currencies differ. For supplier payments made in another currency, also enter the original purchase amount that the payment discharges. The cash conversion and payable reduction are recorded separately.
+
+Use **Finance → Account reconciliation** to compare a cash count or provider statement with the system balance for a Kigali date range. Add statement transactions and match them to equal signed ledger transactions; every unmatched system transaction must be matched or explained as missing before completion. The saved variance does not change the account. After completion, an owner may separately post a reasoned correction using the approved native-currency amount and conversion rate. That adjustment changes the account ledger only; it is not sales income or an operating expense.
 
 At checkout, choose an eligible receiving account. Use **Add payment** for a split collection. POS and customer refunds use RWF accounts. The dashboard's available RWF funds excludes foreign balances, which are displayed by currency in Finance and the native account report.
 

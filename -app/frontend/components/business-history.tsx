@@ -46,6 +46,11 @@ export function BusinessHistory({ resource, action, refresh = 0, accounts = [] }
   const current = result?.key === key ? result : undefined;
   const value = current?.value;
   const monetary = ['purchases', 'sales', 'finance'].includes(resource);
+  const referenceHeading = {
+    sales: 'Sale No.', purchases: 'Purchase No.', shipments: 'Shipment No.', contacts: 'Contact No.',
+    receipts: 'Receipt Reference', finance: 'Transaction No. / Reference', audit: 'Record',
+    products: 'SKU', stock: 'Receipt Reference', orders: 'Sale No.',
+  }[resource];
   function preset(value: 'today' | 'week' | 'month' | 'all') {
     const today = businessDate(new Date());
     const monday = new Date(`${today}T00:00:00Z`);
@@ -86,7 +91,7 @@ export function BusinessHistory({ resource, action, refresh = 0, accounts = [] }
       <p className="text-sm">{value.total} matching records</p>
       {!value.rows.length ? <p>No matching records.</p> : <div className="overflow-x-auto">
         <table className="w-full text-left text-sm">
-          <thead><tr>{['Date', 'Name', 'Reference', 'Type', 'Detail', monetary ? 'Amount (RWF)' : 'Quantity', ...(action ? ['Action'] : [])]
+          <thead><tr>{['Date', 'Name', referenceHeading, 'Type', 'Detail', monetary ? 'Amount (RWF)' : 'Quantity', ...(action ? ['Action'] : [])]
             .map(title => <th key={title} scope="col" className="px-2 py-2">{title}</th>)}</tr></thead>
           <tbody>{value.rows.map(row => <tr key={row.id} className="border-t">
             <td className="whitespace-nowrap p-2">{row.recorded_at ? businessDate(row.recorded_at) : ''}</td><td className="p-2">{row.name}</td>

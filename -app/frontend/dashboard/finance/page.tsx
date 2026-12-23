@@ -12,7 +12,7 @@ import Link from 'next/link';
 type Finance = {
   accounts: { id: string; name: string; balance: number; currency: Currency; active: number }[];
 };
-type Shipment = { id: string; reference: string; expenses: number; paid: number };
+type Shipment = { id: string; shipment_no: string; reference: string; expenses: number; paid: number };
 const options = { opening: 'Record opening funds', transfer: 'Transfer between accounts',
   exchange: 'Exchange currencies', supplier_payment: 'Pay a supplier', shipment_payment: 'Pay shipment charges' };
 const input = 'w-full rounded border p-2 dark:bg-gray-800';
@@ -117,6 +117,7 @@ export default function FinancePage() {
     <main className="space-y-5 p-6">
       <h1 className="text-3xl font-bold">Finance</h1>
       <Link href="/dashboard/finance/expenses" className="inline-block text-blue-700 underline dark:text-blue-300">Expenses / Money Out</Link>
+      <Link href="/dashboard/finance/reconciliation" className="ml-4 inline-block text-blue-700 underline dark:text-blue-300">Account reconciliation</Link>
       {message && <p role="status">{message}</p>}
       {!finance && !message && <p>Loading accounts…</p>}
       <div className="grid gap-3 sm:grid-cols-3">
@@ -151,11 +152,11 @@ export default function FinancePage() {
         </select></label>}
         {kind === 'supplier_payment' && <label>Purchase<select name="purchase" className={input} required value={purchaseId} onChange={event => setPurchaseId(event.target.value)}>
           <option value="">Choose a purchase</option>
-          {orders.filter(order => order.balance > 0 || order.id === purchaseId).map(order => <option key={order.id} value={order.id}>{order.supplier_name} · {formatRwf(order.balance)} outstanding · {order.currency ?? 'RWF'} · {order.id.slice(0, 8)}</option>)}
+          {orders.filter(order => order.balance > 0 || order.id === purchaseId).map(order => <option key={order.id} value={order.id}>{order.supplier_name} · {formatRwf(order.balance)} outstanding · {order.currency ?? 'RWF'} · {order.purchase_no}</option>)}
         </select></label>}
         {kind === 'shipment_payment' && <label>Shipment<select name="shipment" className={input} required>
           <option value="">Choose a shipment</option>
-          {shipments.filter(row => row.expenses > row.paid).map(row => <option key={row.id} value={row.id}>{row.reference} · {formatRwf(row.expenses - row.paid)} outstanding</option>)}
+          {shipments.filter(row => row.expenses > row.paid).map(row => <option key={row.id} value={row.id}>{row.shipment_no} · {formatRwf(row.expenses - row.paid)} outstanding</option>)}
         </select></label>}
         <label>Amount ({currency})<input name="amount" inputMode="decimal" className={input} required /></label>
         {currency !== 'RWF' && <label>Actual rate (RWF per {currency})<input required name="rate" inputMode="decimal" className={input} /></label>}
