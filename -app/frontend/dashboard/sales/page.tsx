@@ -1,23 +1,26 @@
 'use client';
 
+import { PageHeader } from '@/frontend/components/page-header';
+
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { formatRwf } from '@/shared/finance/currency';
-import type { Product, Sale } from '@/shared/types/inventory';
+import type { Product } from '@/shared/types/inventory';
 import Link from 'next/link';
 import { ContactSelect } from '@/frontend/components/contact-select';
 import { usePreferences } from '@/frontend/lib/use-preferences';
 import { useAccounts } from '@/frontend/lib/use-accounts';
 import { BusinessHistory } from '@/frontend/components/business-history';
+import type { PaymentMethod } from '@/shared/validation/business-input';
 
 type CartItem = {
   productId: string;
   quantity: number;
   discount?: number;
 };
-type Method = Exclude<Sale['payment_method'], 'Credit'>;
+type Method = PaymentMethod;
 type AdditionalPayment = { id: number; method: Method; account: string; amount: string; reference: string };
-const paymentMethods = ['Cash', 'Mobile Money', 'Bank Transfer'] as const;
+const paymentMethods: readonly PaymentMethod[] = ['Cash', 'Mobile Money'];
 
 export default function SalesPage() {
   const preferences = usePreferences();
@@ -32,7 +35,7 @@ export default function SalesPage() {
   const [additional, setAdditional] = useState<AdditionalPayment[]>([]);
   const [channel, setChannel] = useState('Physical shop');
   const [search, setSearch] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<Sale['payment_method']>('Mobile Money');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
   const [cart, setCart] = useState<CartItem[]>([]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -79,7 +82,7 @@ export default function SalesPage() {
     [cart, products]
   );
   const eligible = (method: string) => accounts.filter(account => account.active && account.currency === 'RWF' && account.kind === method);
-  const primaryAmount = paymentMethod === 'Credit' ? 0 : paidAmount === '' ? (additional.length ? 0 : total) : Number(paidAmount);
+  const primaryAmount = paidAmount === '' ? (additional.length ? 0 : total) : Number(paidAmount);
   const initialPaid = primaryAmount + additional.reduce((sum, payment) => sum + Number(payment.amount), 0);
   const primaryAccount = receivingAccount || eligible(paymentMethod).find(account => account.id === paymentMethod)?.id || '';
   const updateAdditional = (id: number, update: Partial<AdditionalPayment>) =>
@@ -106,7 +109,7 @@ export default function SalesPage() {
       const payload = {
         customer_name: customer || null,
         customer_id: customerId || undefined,
-        payment_method: payments[0]?.method ?? 'Credit',
+        payment_method: payments[0]?.method ?? paymentMethod,
         channel,
         payments,
         items: cart.map((item) => ({
@@ -141,13 +144,8 @@ export default function SalesPage() {
   };
 
   return (
-    <div className="p-6">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-2">Sales Management</h1>
-        <p className="text-gray-600 dark:text-gray-400">
-          Record every sale with customer, item, quantity, unit price, total, and payment method.
-        </p>
-      </div>
+    <main className="page-content">
+      <PageHeader title="Sales and point of sale" description="Build a sale, review its total and payment, and find recent sales by sale number or customer." />
 
       <div className="grid xl:grid-cols-3 gap-6">
         <form onSubmit={handleSubmit} className="bg-white dark:bg-gray-800 rounded-lg shadow p-6 xl:col-span-1">
@@ -228,11 +226,11 @@ export default function SalesPage() {
             <label className="block text-sm font-medium">
               Payment Method
               <select value={paymentMethod} onChange={(event) => {
-                setPaymentMethod(event.target.value as Sale['payment_method']);
+                setPaymentMethod(event.target.value as PaymentMethod);
                 setReceivingAccount('');
               }} className="mt-2 w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2">
-                {(['Cash', 'Mobile Money', 'Bank Transfer', 'Credit'] as const).map(method =>
-                  <option key={method} value={method}>{preferences?.payment_labels[method] ?? method}</option>)}
+                {paymentMethods.map(method =>
+                  <option key={method} value={method}>{method}</option>)}
               </select>
             </label>
             <label className="block text-sm font-medium">
@@ -242,7 +240,7 @@ export default function SalesPage() {
                 <option key={channel} value={channel} />)}</datalist>
             </label>
             {accountError && <p role="alert">{accountError}</p>}
-            {paymentMethod !== 'Credit' && (<>
+            <>
               <label className="block text-sm font-medium">
                 Payment received (RWF{additional.length ? '' : ', blank for full payment'})
                 <input type="number" min={0} value={paidAmount} onChange={event => setPaidAmount(event.target.value)} className="mt-2 w-full rounded-lg border px-3 py-2" />
@@ -256,11 +254,11 @@ export default function SalesPage() {
               <label className="block text-sm font-medium">Provider transaction reference (optional)
                 <input value={paymentReference} onChange={event => setPaymentReference(event.target.value)} maxLength={100} className="block w-full rounded border p-2" />
               </label>
-            </>)}
+            </>
             {additional.map(payment => <fieldset className="space-y-2 rounded border p-3" key={payment.id}>
               <legend>Additional payment</legend>
               <label>Method<select value={payment.method} onChange={event => updateAdditional(payment.id, { method: event.target.value as Method, account: '' })} className="block w-full rounded border p-2">
-                {paymentMethods.map(method => <option key={method} value={method}>{preferences?.payment_labels[method] ?? method}</option>)}
+                {paymentMethods.map(method => <option key={method} value={method}>{method}</option>)}
               </select></label>
               <label>Receiving account<select required value={payment.account} onChange={event => updateAdditional(payment.id, { account: event.target.value })} className="block w-full rounded border p-2">
                 <option value="">Choose account</option>{eligible(payment.method).map(account => <option key={account.id} value={account.id}>{account.name}</option>)}
@@ -287,6 +285,6 @@ export default function SalesPage() {
           </div>} />
         </div>
       </div>
-    </div>
+    </main>
   );
 }

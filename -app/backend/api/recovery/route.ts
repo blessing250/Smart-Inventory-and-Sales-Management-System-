@@ -3,7 +3,7 @@ import { redirect } from 'next/navigation';
 import { dataStore } from '@/backend/database/data-store';
 import { boundedBody } from '@/backend/http/request-body';
 import { recoveryInput } from '@/shared/validation/recovery-input';
-import { recoveryOrigin, recoveryTransport } from '@/backend/auth/recovery-email';
+import { recoveryFailureCategory, recoveryFrontendOrigin, recoveryOrigin, recoveryTransport } from '@/backend/auth/recovery-email';
 import { completePasswordReset, recoveryConfirmation, recoveryRateLimit, requestPasswordReset, verifyPasswordReset } from '@/backend/auth/password-recovery';
 
 const rateLimit = recoveryRateLimit();
@@ -14,13 +14,15 @@ export function GET() {
 
 export async function POST(request: Request) {
   const unavailable = () => Response.json({ error: 'Email recovery is currently unavailable. Contact your BizFlow administrator.' }, { status: 503 });
-  let origin: string;
+  let requestOrigin: string;
+  let frontendOrigin: string;
   try {
-    origin = recoveryOrigin();
+    requestOrigin = recoveryOrigin();
+    frontendOrigin = recoveryFrontendOrigin();
   } catch {
     return unavailable();
   }
-  if (request.headers.get('origin') !== origin || request.headers.get('sec-fetch-site') === 'cross-site') {
+  if (request.headers.get('origin') !== requestOrigin || request.headers.get('sec-fetch-site') === 'cross-site') {
     return Response.json({ error: 'This request must come from BizFlow.' }, { status: 403 });
   }
   if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
@@ -36,11 +38,25 @@ export async function POST(request: Request) {
   if (!transport) return unavailable();
   const payload = input.data;
   if (payload.action === 'request') {
+    console.info(JSON.stringify({ event: 'recovery.request_received', time: new Date().toISOString() }));
     after(async () => {
+      let phase = 'token_issue';
+      let deliveryFailure: string | undefined;
       try {
-        await requestPasswordReset(dataStore, payload.email, transport.email, origin, transport.send);
-      } catch {
-        console.error(JSON.stringify({ event: 'recovery.request_failed', time: new Date().toISOString() }));
+        await requestPasswordReset(dataStore, payload.email, transport.email, frontendOrigin, async (to, link) => {
+          phase = 'email_delivery';
+          console.info(JSON.stringify({ event: 'recovery.email_delivery_attempted', time: new Date().toISOString() }));
+          try {
+            await transport.send(to, link);
+          } catch (error) {
+            deliveryFailure = recoveryFailureCategory(error);
+            console.error(JSON.stringify({ event: 'recovery.email_delivery_failed', category: deliveryFailure, time: new Date().toISOString() }));
+            throw error;
+          }
+          console.info(JSON.stringify({ event: 'recovery.email_delivery_succeeded', time: new Date().toISOString() }));
+        });
+      } catch (error) {
+        console.error(JSON.stringify({ event: 'recovery.request_failed', phase, category: deliveryFailure ?? recoveryFailureCategory(error), time: new Date().toISOString() }));
       }
     });
     return Response.json({ message: recoveryConfirmation }, { status: 202 });

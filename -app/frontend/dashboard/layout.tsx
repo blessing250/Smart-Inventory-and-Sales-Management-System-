@@ -5,17 +5,24 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   BarChart3,
+  ClipboardList,
   CreditCard,
   FileBarChart,
+  Landmark,
   LogOut,
   Menu,
   Package,
+  ReceiptText,
+  RotateCcw,
+  Settings,
   ShoppingBasket,
   ShoppingCart,
+  Truck,
   TrendingUp,
+  Users,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { redirect } from 'next/navigation';
 
 export default function DashboardLayout({
@@ -26,7 +33,26 @@ export default function DashboardLayout({
   const { data: session, status } = useSession();
   const pathname = usePathname();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const sidebar = useRef<HTMLElement>(null);
   const userRole = (session?.user as { role?: string } | undefined)?.role;
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSidebarOpen(false);
+        menuButton.current?.focus();
+      }
+    };
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', closeOnEscape);
+    sidebar.current?.querySelector<HTMLAnchorElement>('a')?.focus();
+    return () => {
+      document.body.style.overflow = '';
+      window.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [sidebarOpen]);
 
   if (status === 'loading') {
     return (
@@ -44,24 +70,27 @@ export default function DashboardLayout({
     { title: 'Overview', items: [
       { name: 'Dashboard', href: '/dashboard', icon: BarChart3 },
     ] },
-    { title: 'Inventory and imports', items: [
+    { title: 'Inventory and supply', items: [
       { name: 'Products', href: '/dashboard/products', icon: Package },
       { name: 'Stock', href: '/dashboard/stock', icon: TrendingUp },
       { name: 'Purchases', href: '/dashboard/purchases', icon: ShoppingBasket },
-      { name: 'Shipments', href: '/dashboard/shipments', icon: ShoppingBasket },
+      { name: 'Shipments', href: '/dashboard/shipments', icon: Truck },
+      { name: 'Shipment exceptions', href: '/dashboard/shipments/reconciliation', icon: ClipboardList },
     ] },
-    { title: 'Sales and contacts', items: [
+    { title: 'Sales and customers', items: [
       { name: 'Sales / POS', href: '/dashboard/sales', icon: ShoppingCart },
+      { name: 'Sales returns', href: '/dashboard/sales/returns', icon: RotateCcw },
       { name: 'Online orders', href: '/dashboard/orders', icon: ShoppingCart },
       { name: 'Payments', href: '/dashboard/payments', icon: CreditCard },
-      { name: 'Contacts', href: '/dashboard/contacts', icon: Package },
+      { name: 'Customers and suppliers', href: '/dashboard/contacts', icon: Users },
     ] },
-    { title: 'Business', items: [
-      { name: 'Finance', href: '/dashboard/finance', icon: CreditCard },
-      { name: 'Expenses', href: '/dashboard/finance/expenses', icon: CreditCard },
+    { title: 'Finance and review', items: [
+      { name: 'Finance', href: '/dashboard/finance', icon: Landmark },
+      { name: 'Expenses', href: '/dashboard/finance/expenses', icon: ReceiptText },
+      { name: 'Account reconciliation', href: '/dashboard/finance/reconciliation', icon: ClipboardList },
       { name: 'Reports', href: '/dashboard/reports', icon: FileBarChart },
-      { name: 'History', href: '/dashboard/history', icon: FileBarChart },
-      { name: 'Settings', href: '/dashboard/settings', icon: Menu },
+      { name: 'History', href: '/dashboard/history', icon: ClipboardList },
+      { name: 'Settings', href: '/dashboard/settings', icon: Settings },
     ] },
   ];
   const navItems = navGroups.flatMap(group => group.items);
@@ -75,20 +104,21 @@ export default function DashboardLayout({
         Skip to workspace content
       </a>
       {/* Mobile Header */}
-      <div className="lg:hidden fixed top-0 left-0 right-0 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 z-40 flex items-center justify-between p-4">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center text-white font-bold text-sm">
+      <div className="fixed left-0 right-0 top-0 z-40 flex items-center justify-between border-b border-gray-200 bg-white px-4 py-3 dark:border-gray-700 dark:bg-gray-800 lg:hidden">
+        <Link href="/dashboard" aria-label="BizFlow Jewelry dashboard" className="group flex min-h-11 min-w-0 items-center gap-2 rounded-lg pr-2 transition hover:bg-gray-50 focus-visible:outline-emerald-700 dark:hover:bg-gray-700">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-800 text-sm font-bold text-white dark:bg-emerald-300 dark:text-gray-950">
             BJ
           </div>
-          <span className="font-bold text-gray-900 dark:text-white">BizFlow Jewelry</span>
-        </div>
+          <span className="truncate font-bold text-gray-900 group-hover:text-emerald-800 dark:text-white dark:group-hover:text-emerald-200">BizFlow Jewelry</span>
+        </Link>
         <button
+          ref={menuButton}
           type="button"
           aria-label={sidebarOpen ? 'Close navigation' : 'Open navigation'}
           aria-expanded={sidebarOpen}
           aria-controls="workspace-navigation"
           onClick={() => setSidebarOpen(!sidebarOpen)}
-          className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
+          className="min-h-11 min-w-11 rounded-lg p-2 hover:bg-gray-100 dark:hover:bg-gray-700"
         >
           {sidebarOpen ? <X size={24} /> : <Menu size={24} />}
         </button>
@@ -96,22 +126,24 @@ export default function DashboardLayout({
 
       {/* Sidebar */}
       <aside
+        ref={sidebar}
         id="workspace-navigation"
-        className={`fixed inset-y-0 left-0 z-30 w-64 overflow-y-auto bg-[#1d2423] px-4 pt-20 pb-5 text-white lg:block lg:pt-5 ${
+        aria-label="Main navigation"
+        className={`fixed inset-y-0 left-0 z-50 w-72 overflow-y-auto bg-[#19251f] px-4 pb-5 pt-20 text-white transition-transform lg:z-30 lg:block lg:translate-x-0 lg:pt-5 ${
           sidebarOpen ? 'block' : 'hidden'
         }`}
       >
-        <div className="flex items-center gap-3 mb-8 hidden lg:flex">
-          <div className="w-10 h-10 bg-blue-600 rounded-lg flex items-center justify-center font-bold">
+        <Link href="/dashboard" aria-label="BizFlow Jewelry dashboard" className="group mb-8 hidden min-h-11 items-center gap-3 rounded-lg transition hover:bg-white/5 focus-visible:outline-emerald-300 lg:flex">
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-700 font-bold text-white">
             BJ
           </div>
-          <span className="text-lg font-semibold leading-tight">BizFlow Jewelry</span>
-        </div>
+          <span className="text-lg font-semibold leading-tight group-hover:text-emerald-200">BizFlow Jewelry</span>
+        </Link>
 
         {/* Navigation */}
-        <nav aria-label="Workspace" className="space-y-4">
+        <nav aria-label="Workspace" className="space-y-5">
           {navGroups.map(group => <div key={group.title} className="space-y-1">
-          <p className="px-3 text-xs font-medium text-stone-300">{group.title}</p>
+          <p className="px-3 pb-1 text-[0.68rem] font-semibold uppercase tracking-[0.12em] text-emerald-200/75">{group.title}</p>
           {group.items.map((item) => {
             const Icon = item.icon;
             const isActive = currentPage?.href === item.href;
@@ -121,10 +153,10 @@ export default function DashboardLayout({
                 href={item.href}
                 aria-current={isActive ? 'page' : undefined}
                 onClick={() => setSidebarOpen(false)}
-                className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition ${
+                className={`flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                   isActive
-                    ? 'bg-amber-100 text-stone-950'
-                    : 'text-gray-300 hover:bg-gray-800'
+                    ? 'bg-emerald-100 text-emerald-950 shadow-sm dark:bg-emerald-200 dark:text-gray-950'
+                    : 'text-gray-200 hover:bg-white/10 hover:text-white'
                 }`}
               >
                 <Icon size={20} />
@@ -142,8 +174,9 @@ export default function DashboardLayout({
             <p className="text-xs text-blue-400 capitalize mt-1">{userRole || 'user'}</p>
           </div>
           <button
+            type="button"
             onClick={() => signOut({ callbackUrl: '/' })}
-            className="w-full flex items-center gap-2 px-4 py-2 bg-red-600 hover:bg-red-700 rounded-lg text-white transition"
+            className="flex min-h-11 w-full items-center gap-2 rounded-lg border border-red-300/30 px-4 py-2 text-left text-red-100 transition hover:bg-red-900/40"
           >
             <LogOut size={20} />
             Sign Out
@@ -152,11 +185,14 @@ export default function DashboardLayout({
       </aside>
 
       {/* Main Content */}
-      <div className="min-h-screen pt-16 lg:ml-64 lg:pt-0">
-        <header className="flex items-center justify-between gap-3 border-b border-stone-200 bg-white px-6 py-3 text-sm dark:border-gray-700 dark:bg-gray-800">
-          <span className="font-medium">{currentPage?.name ?? 'Workspace'}</span>
+        <div className="min-h-screen min-w-0 pt-16 lg:ml-72 lg:pt-0">
+        <header className="hidden items-center justify-between gap-3 border-b border-gray-200 bg-white px-8 py-3 text-sm dark:border-gray-700 dark:bg-gray-800 lg:flex">
+          <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-gray-600 dark:text-gray-300">
+            <Link href="/dashboard" className="hover:text-emerald-800 dark:hover:text-emerald-300">Workspace</Link>
+            {currentPage && currentPage.href !== '/dashboard' && <><span aria-hidden="true">/</span><span aria-current="page" className="font-semibold text-gray-900 dark:text-white">{currentPage.name}</span></>}
+          </nav>
           <div className="flex items-center gap-4">
-            <Link className="text-blue-700 underline dark:text-blue-300" href="/dashboard/sales">New sale</Link>
+            <Link className="rounded-lg bg-emerald-800 px-3 py-2 font-semibold text-white hover:bg-emerald-900 dark:bg-emerald-300 dark:text-gray-950 dark:hover:bg-emerald-200" href="/dashboard/sales">New sale</Link>
             <Link className="hidden text-gray-600 hover:underline sm:block dark:text-gray-300" href="/dashboard/settings">{session?.user?.name}</Link>
           </div>
         </header>
@@ -164,12 +200,8 @@ export default function DashboardLayout({
       </div>
 
       {/* Mobile Overlay */}
-      {sidebarOpen && (
-        <div
-          className="fixed inset-0 bg-black/50 z-20 lg:hidden"
-          onClick={() => setSidebarOpen(false)}
-        />
-      )}
+      {sidebarOpen && <button type="button" aria-label="Close navigation"
+        className="fixed inset-0 z-40 bg-black/55 lg:hidden" onClick={() => setSidebarOpen(false)} />}
     </div>
   );
 }

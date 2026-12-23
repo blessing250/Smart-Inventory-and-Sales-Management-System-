@@ -26,3 +26,7 @@ export const PUT = ownerRoute<Context>(async (request, actor, { params }) => {
   if (!type || type !== image.type) throw invalid;
   return dataStore.saveProductImage((await params).id, type, contents, actor);
 });
+
+export const DELETE = ownerRoute<Context>(async (_request, actor, { params }) => ({
+  removed: dataStore.removeProductImage((await params).id, actor),
+}));

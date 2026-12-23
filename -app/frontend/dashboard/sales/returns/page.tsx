@@ -4,6 +4,8 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { readBusiness, postBusiness } from '@/frontend/lib/business-client';
 import { formatRwf } from '@/shared/finance/currency';
 import type { Sale, SaleItem } from '@/shared/types/inventory';
+import { PageHeader } from '@/frontend/components/page-header';
+import { useNotifications } from '@/frontend/components/notifications';
 
 type Order = Sale & { balance: number; items: (SaleItem & { name: string; returned: number })[] };
 type Return = { id: string; sale_no: string; name: string; quantity: number; refund: number; reason: string };
@@ -18,6 +20,7 @@ async function load() {
 }
 
 export default function ReturnsPage() {
+  const { confirm } = useNotifications();
   const [data, setData] = useState<Awaited<ReturnType<typeof load>>>();
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
@@ -31,7 +34,7 @@ export default function ReturnsPage() {
 
   async function record(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!window.confirm('Record this return and issue any refund due from the selected account?')) return;
+    if (!await confirm({ title: 'Record sales return?', message: 'Issue any refund due from the selected account?', confirmLabel: 'Record return' })) return;
     const form = event.currentTarget;
     const values = new FormData(form);
     setBusy(true);
@@ -51,8 +54,8 @@ export default function ReturnsPage() {
   const sale = data?.sales.find(row => row.id === selected);
   const items = sale?.items.filter(item => item.returned < item.quantity) ?? [];
   return (
-    <main className="space-y-5 p-6">
-      <h1 className="text-3xl font-bold">Sales returns</h1>
+    <main className="page-content space-y-5">
+      <PageHeader title="Sales returns" description="Review sold items and record an eligible return with the correct refund or credit." />
       {notice && <p role="status">{notice}</p>}
       {!data && !notice && <p>Loading sales…</p>}
       <section className="space-y-3 rounded-lg bg-white p-5 shadow dark:bg-gray-800">

@@ -1,5 +1,7 @@
 'use client';
 
+import { PageHeader } from '@/frontend/components/page-header';
+
 import { useEffect, useState, type FormEvent } from 'react';
 import { postBusiness, readBusiness } from '@/frontend/lib/business-client';
 import { formatRwf } from '@/shared/finance/currency';
@@ -8,6 +10,7 @@ import type { Currency } from '@/shared/finance/settlement-money';
 import { fixedInput, formatNative } from '@/shared/finance/native-display';
 import { BusinessHistory } from '@/frontend/components/business-history';
 import Link from 'next/link';
+import { useNotifications } from '@/frontend/components/notifications';
 
 type Finance = {
   accounts: { id: string; name: string; balance: number; currency: Currency; active: number }[];
@@ -18,6 +21,7 @@ const options = { opening: 'Record opening funds', transfer: 'Transfer between a
 const input = 'w-full rounded border p-2 dark:bg-gray-800';
 
 export default function FinancePage() {
+  const { confirm, prompt } = useNotifications();
   const [finance, setFinance] = useState<Finance>();
   const [orders, setOrders] = useState<(Purchase & { balance: number })[]>([]);
   const [shipments, setShipments] = useState<Shipment[]>([]);
@@ -51,7 +55,7 @@ export default function FinancePage() {
         rate: fixedInput(values.get('rate'), 6), received: fixedInput(values.get('received'), destination?.currency === 'RWF' ? 0 : 2),
         fee: fixedInput(values.get('fee'), places), payable_minor: fixedInput(values.get('payable_minor'), 2),
         settled_on: values.get('settled_on') || undefined };
-      if (!window.confirm(kind === 'exchange' ? 'Post the actual amounts exchanged to both native-currency accounts?' : 'Post this financial transaction?')) return;
+      if (!await confirm({ title: 'Post financial transaction?', message: kind === 'exchange' ? 'Post the actual amounts exchanged to both native-currency accounts?' : 'Post this financial transaction?', confirmLabel: 'Post transaction' })) return;
       await postBusiness('/api/finance', payload);
       form.reset();
       setFinance(await readBusiness<Finance>('/api/finance?view=balances'));
@@ -69,7 +73,7 @@ export default function FinancePage() {
   const active = finance?.accounts.filter(account => account.active) ?? [];
   const optionsFor = (accounts: typeof active) => accounts.map(account => <option key={account.id} value={account.id}>{account.name} · {account.currency}</option>);
   async function setActive(account: Finance['accounts'][number]) {
-    if (!window.confirm(account.active ? 'Disable new postings to this account?' : 'Enable new postings to this account?')) return;
+    if (!await confirm({ title: account.active ? 'Disable account?' : 'Enable account?', message: account.active ? 'No new transactions can be posted to this account.' : 'This account will accept new postings.', confirmLabel: account.active ? 'Disable account' : 'Enable account', destructive: Boolean(account.active) })) return;
     setSaving(true);
     try {
       await postBusiness('/api/finance', { kind: 'account_status', account: account.id, active: !account.active });
@@ -94,8 +98,8 @@ export default function FinancePage() {
     } finally { setSaving(false); }
   }
   async function reverse(id: string) {
-    const reason = window.prompt('Enter the reason for reversing this transaction.');
-    if (!reason?.trim() || !window.confirm('Record the reversal? The original transaction will remain visible.')) return;
+    const reason = await prompt({ title: 'Reverse transaction', message: 'Enter a reason. The original transaction will remain visible.', confirmLabel: 'Continue' });
+    if (!reason?.trim() || !await confirm({ title: 'Record reversal?', message: 'This creates a reversing transaction while preserving the original.', confirmLabel: 'Record reversal', destructive: true })) return;
     setSaving(true);
     try {
       const response = await fetch('/api/finance', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, reason }) });
@@ -114,8 +118,8 @@ export default function FinancePage() {
     }
   }
   return (
-    <main className="space-y-5 p-6">
-      <h1 className="text-3xl font-bold">Finance</h1>
+    <main className="page-content space-y-5">
+      <PageHeader title="Finance" description="Manage accounts, balances, transfers, currency exchanges, and business settlements." />
       <Link href="/dashboard/finance/expenses" className="inline-block text-blue-700 underline dark:text-blue-300">Expenses / Money Out</Link>
       <Link href="/dashboard/finance/reconciliation" className="ml-4 inline-block text-blue-700 underline dark:text-blue-300">Account reconciliation</Link>
       {message && <p role="status">{message}</p>}

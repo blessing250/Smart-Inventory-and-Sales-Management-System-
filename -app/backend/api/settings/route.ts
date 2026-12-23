@@ -7,7 +7,7 @@ const list = z.array(label).max(100).refine(values => new Set(values.map(value =
 const rate = z.number().int().min(1).max(10000000000).nullable();
 const preferences = z.object({ categories: list, channels: list,
   expense_categories: list.optional(),
-  payment_labels: z.object({ Cash: label.optional(), 'Mobile Money': label.optional(), 'Bank Transfer': label.optional(), Credit: label.optional() }),
+  payment_labels: z.object({ Cash: label.optional(), 'Mobile Money': label.optional() }).strict(),
   cny_rate_micros: rate, usd_rate_micros: rate });
 const business = z.object({ name: z.string().trim().min(1).max(150), address: z.string().trim().max(300),
   phone: z.string().trim().max(50), receipt_footer: z.string().trim().max(400), preferences: preferences.optional() });

@@ -1,5 +1,8 @@
 'use client';
 
+import { PageHeader } from '@/frontend/components/page-header';
+import { useNotifications } from '@/frontend/components/notifications';
+
 import Link from 'next/link';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { businessDate } from '@/shared/business-date';
@@ -9,12 +12,14 @@ import { useAccounts } from '@/frontend/lib/use-accounts';
 import { usePreferences } from '@/frontend/lib/use-preferences';
 import type { DataStore } from '@/backend/database/data-store';
 import { receiptAccept } from '@/shared/validation/expense-receipt';
+import { Pagination } from '@/frontend/components/pagination';
 
 type Expenses = ReturnType<DataStore['getExpenses']>;
 const field = 'block w-full rounded-lg border border-gray-300 px-3 py-2 dark:border-gray-600 dark:bg-gray-800';
 const card = 'space-y-3 rounded-lg bg-white p-5 shadow dark:bg-gray-800';
 
 export default function ExpensesPage() {
+  const { confirm, prompt } = useNotifications();
   const { accounts, error: accountError } = useAccounts();
   const preferences = usePreferences();
   const [saved, setSaved] = useState('');
@@ -24,6 +29,7 @@ export default function ExpensesPage() {
   const [result, setResult] = useState<{ query: string; data?: Expenses; error?: string }>();
   const [filters, setFilters] = useState('');
   const [page, setPage] = useState(1);
+  const [size, setSize] = useState(20);
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -32,6 +38,7 @@ export default function ExpensesPage() {
   const inFlight = useRef(false);
   const query = new URLSearchParams(filters);
   query.set('page', String(page));
+  query.set('size', String(size));
   const key = query.toString();
   const options = accounts.filter(account => account.active);
   const selected = options.find(account => account.id === (accountId || saved));
@@ -119,8 +126,8 @@ export default function ExpensesPage() {
   }
 
   async function reverse(id: string) {
-    const reason = window.prompt('Why are you reversing this expense?')?.trim();
-    if (!reason || !window.confirm('Reverse this posting and restore its amount to the original account?')) return;
+    const reason = (await prompt({ title: 'Reverse expense', message: 'Enter a reason for this reversal.', confirmLabel: 'Continue' }))?.trim();
+    if (!reason || !await confirm({ title: 'Reverse expense?', message: 'Restore its amount to the original account?', confirmLabel: 'Reverse expense', destructive: true })) return;
     setBusy(true);
     setError('');
     setNotice('');
@@ -135,8 +142,8 @@ export default function ExpensesPage() {
   }
 
   const download = `report=expenses&range=all&${filters}`;
-  return <main className="space-y-5 p-4 sm:p-6">
-    <h1 className="text-3xl font-bold">Expenses / Money Out</h1>
+  return <main className="page-content space-y-5">
+    <PageHeader title="Expenses and money out" description="Record operating expenses and review filtered history, totals, and receipts." />
     <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
       <Link href="/dashboard/finance" className="underline">Supplier and shipment payments, transfers and exchanges</Link>
       <Link href="/dashboard/sales/returns" className="underline">Customer refunds</Link>
@@ -217,7 +224,7 @@ export default function ExpensesPage() {
           <a className="underline" href={`/api/reports/export?format=excel&${download}`}>Excel (all matching)</a></div>
         {data.groups.length > 0 && <details><summary className="cursor-pointer">Totals by category</summary>
           <ul>{data.groups.map(group => <li key={group.category}>{group.category} · {formatRwf(group.amount)}</li>)}</ul></details>}
-        {!data.rows.length ? <p>No expenses match these filters.</p> : <div className="overflow-x-auto">
+        {!data.rows.length ? <p>No expenses match these filters.</p> : <div data-table-scroll role="region" aria-label="Expenses table; scroll horizontally for more columns" tabIndex={0} className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead><tr>{['Date','Expense No.','Category','Account','Amount','Status','Details'].map(title => <th scope="col" key={title} className="p-2">{title}</th>)}</tr></thead>
             <tbody>{data.rows.map(row => <tr key={row.id} className="border-t">
@@ -251,11 +258,8 @@ export default function ExpensesPage() {
             </tr>)}</tbody>
           </table>
         </div>}
-        {data.pages > 1 && <nav aria-label="Expense pages" className="flex items-center gap-3">
-          <button disabled={data.page === 1} className="rounded border px-3 py-1 disabled:opacity-50" onClick={() => setPage(data.page-1)}>Previous</button>
-          <span>{data.page} / {data.pages}</span>
-          <button disabled={data.page === data.pages} className="rounded border px-3 py-1 disabled:opacity-50" onClick={() => setPage(data.page+1)}>Next</button>
-        </nav>}
+        <Pagination page={data.page} size={size} total={data.totals.count} label="expenses"
+          onPageChange={setPage} onSizeChange={value => { setSize(value); setPage(1); }} />
       </>}
     </section>
   </main>;

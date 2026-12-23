@@ -5,6 +5,7 @@ import { businessDate } from '@/shared/business-date';
 import { formatRwf } from '@/shared/finance/currency';
 import type { HistoryPage, HistoryRow } from '@/shared/types/history';
 import type { HistoryQuery } from '@/shared/validation/history-input';
+import { Pagination } from './pagination';
 
 export const historyLabels = {
   products: 'Products', stock: 'Stock movements', purchases: 'Purchases', shipments: 'Shipments',
@@ -89,7 +90,7 @@ export function BusinessHistory({ resource, action, refresh = 0, accounts = [] }
     {current?.error && <p role="alert">{current.error} <button type="button" className="underline" onClick={() => setRetry(retry + 1)}>Retry</button></p>}
     {value && <>
       <p className="text-sm">{value.total} matching records</p>
-      {!value.rows.length ? <p>No matching records.</p> : <div className="overflow-x-auto">
+      {!value.rows.length ? <p>No matching records.</p> : <div data-table-scroll role="region" aria-label="Transaction history table; scroll horizontally for more columns" tabIndex={0} className="overflow-x-auto">
         <table className="w-full text-left text-sm">
           <thead><tr>{['Date', 'Name', referenceHeading, 'Type', 'Detail', monetary ? 'Amount (RWF)' : 'Quantity', ...(action ? ['Action'] : [])]
             .map(title => <th key={title} scope="col" className="px-2 py-2">{title}</th>)}</tr></thead>
@@ -101,11 +102,8 @@ export function BusinessHistory({ resource, action, refresh = 0, accounts = [] }
           </tr>)}</tbody>
         </table>
       </div>}
-      {value.pages > 1 && <nav aria-label="History pages" className="flex flex-wrap items-center gap-3">
-        <button type="button" disabled={value.page === 1} className="rounded border px-3 py-1 disabled:opacity-40" onClick={() => setPage(value.page - 1)}>Previous</button>
-        <span>Page {value.page} of {value.pages}</span>
-        <button type="button" disabled={value.page === value.pages} className="rounded border px-3 py-1 disabled:opacity-40" onClick={() => setPage(value.page + 1)}>Next</button>
-      </nav>}
+      <Pagination page={value.page} size={value.size} total={value.total} label="records"
+        onPageChange={setPage} onSizeChange={value => { setSize(value); setPage(1); }} />
     </>}
   </section>;
 }

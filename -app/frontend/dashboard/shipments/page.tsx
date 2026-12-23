@@ -1,5 +1,7 @@
 'use client';
 
+import { PageHeader } from '@/frontend/components/page-header';
+
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { postBusiness, readBusiness } from '@/frontend/lib/business-client';
@@ -114,8 +116,8 @@ export default function ShipmentsPage() {
   }
 
   return (
-    <main className="space-y-5 p-6">
-      <h1 className="text-3xl font-bold">Shipments</h1>
+    <main className="page-content space-y-5">
+      <PageHeader title="Shipments" description="Plan incoming shipments, record staged receipts, and review allocated freight and landed costs." />
       <Link href="/dashboard/shipments/reconciliation" className="inline-block text-blue-700 underline dark:text-blue-300">Review damage, shortages and claims</Link>
       {message && <p role="status">{message}</p>}
       {!data && !message && <p>Loading shipments…</p>}
@@ -165,7 +167,7 @@ export default function ShipmentsPage() {
             <p>Estimated charges {formatRwf(row.manifest.expected_expenses)} · Actual charges {formatRwf(row.expenses)} · Capitalized landed cost {formatRwf(row.landed_cost)}</p>
             {row.manifest.allocation && <p className="text-sm capitalize">{row.charges.map(charge => `${charge.kind} ${formatRwf(charge.amount)}`).join(' · ')}</p>}
             {row.manifest.notes && <p>{row.manifest.notes}</p>}
-            <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+            <div data-table-scroll role="region" aria-label="Shipment line items; scroll horizontally for more columns" tabIndex={0} className="overflow-x-auto"><table className="w-full text-left text-sm">
               <thead><tr>{['Purchase line', 'Expected', 'Received', 'Usable', 'Damaged', 'Missing', 'Outstanding'].map(heading =>
                 <th key={heading} scope="col" className="p-2">{heading}</th>)}</tr></thead>
               <tbody>{row.lines.map(line => <tr className="border-t" key={line.purchase_item_id}>

@@ -1,14 +1,17 @@
 'use client';
 
 import { FormEvent, useEffect, useMemo, useState } from 'react';
-import { Edit2, Plus, Search, Trash2 } from 'lucide-react';
+import { AlertTriangle, Boxes, Edit2, PackagePlus, Plus, Search, Trash2, X } from 'lucide-react';
 import { useSession } from 'next-auth/react';
 import Image from 'next/image';
 import { formatRwf } from '@/shared/finance/currency';
 import type { Product, ProductCostCorrection } from '@/shared/types/inventory';
 import { usePreferences } from '@/frontend/lib/use-preferences';
 import { ProductImport } from '@/frontend/components/product-import';
+import { ProductPhotoField } from '@/frontend/components/product-photo-field';
+import { PageHeader } from '@/frontend/components/page-header';
 import { readBusiness } from '@/frontend/lib/business-client';
+import { useNotifications } from '@/frontend/components/notifications';
 
 const emptyForm = {
   name: '',
@@ -30,6 +33,7 @@ const emptyForm = {
 type ProductForm = typeof emptyForm;
 
 export default function ProductsPage() {
+  const { confirm } = useNotifications();
   const preferences = usePreferences();
   const { data: session } = useSession();
   const isAdmin = (session?.user as { role?: string } | undefined)?.role === 'admin';
@@ -48,6 +52,9 @@ export default function ProductsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [photo, setPhoto] = useState<File>();
+  const [removePhoto, setRemovePhoto] = useState(false);
+  const [photoCameraOpen, setPhotoCameraOpen] = useState(false);
+  const [photoValidating, setPhotoValidating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [imageVersion, setImageVersion] = useState(0);
   const [supplierNames, setSupplierNames] = useState<string[]>([]);
@@ -105,9 +112,17 @@ export default function ProductsPage() {
       ),
     [products, query]
   );
+  const lowStockCount = products.filter(product => product.quantity <= product.minimum_quantity).length;
+  const inventoryUnits = products.reduce((total, product) => total + product.quantity, 0);
+  const inventoryValue = products.reduce((total, product) => total + (product.stock_value ?? product.quantity * product.purchase_price), 0);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (saving) return;
+    if (photoCameraOpen || photoValidating) {
+      setError(photoCameraOpen ? 'Close the camera before saving the product.' : 'Wait for the photo check to finish before saving.');
+      return;
+    }
     setSaving(true);
     setError('');
     try {
@@ -126,9 +141,15 @@ export default function ProductsPage() {
         const uploaded = await fetch(`/api/products/${saved.id}/image`, { method: 'PUT', body: data });
         if (!uploaded.ok) throw new Error((await uploaded.json()).error || 'Product saved. Retry the photo upload.');
         setImageVersion(version => version + 1);
+      } else if (removePhoto) {
+        setEditingId(saved.id);
+        const removed = await fetch(`/api/products/${saved.id}/image`, { method: 'DELETE' });
+        if (!removed.ok) throw new Error((await removed.json()).error || 'Product saved. Retry removing the photo.');
+        setImageVersion(version => version + 1);
       }
       setEditingId(null);
       setPhoto(undefined);
+      setRemovePhoto(false);
       setForm(emptyForm);
       setDetailsOpen(false);
       setCostCorrectionInput('');
@@ -146,7 +167,7 @@ export default function ProductsPage() {
   };
 
   const deleteProduct = async (id: string) => {
-    if (!window.confirm('Archive this product? Its transaction history will be kept.')) return;
+    if (!await confirm({ title: 'Archive product?', message: 'Its transaction history will be kept.', confirmLabel: 'Archive product', destructive: true })) return;
     const response = await fetch(`/api/products/${id}`, { method: 'DELETE' });
     if (!response.ok) {
       setError((await response.json()).error || 'Unable to archive product.');
@@ -166,6 +187,7 @@ export default function ProductsPage() {
     setCostCorrectionMessage('');
     setError('');
     setPhoto(undefined);
+    setRemovePhoto(false);
     setForm({
       name: product.name,
       category: product.category,
@@ -182,6 +204,22 @@ export default function ProductsPage() {
       minimum_quantity: product.minimum_quantity,
       supplier: product.supplier,
     });
+  };
+
+  const cancelProductEdit = async () => {
+    setEditingId(null);
+    setForm(emptyForm);
+    setPhoto(undefined);
+    setRemovePhoto(false);
+    setError('');
+    setDetailsOpen(false);
+    setCostCorrectionInput('');
+    setCostCorrectionReason('');
+    setCostCorrections([]);
+    setCostHistoryProductId(null);
+    setCostHistoryError('');
+    setCostCorrectionMessage('');
+    await loadProducts();
   };
 
   const correctUnitCost = async () => {
@@ -214,7 +252,7 @@ export default function ProductsPage() {
     const inventoryEffect = product.quantity
       ? `Current inventory value changes from ${formatRwf(oldStockValue)} to ${formatRwf(newStockValue)}.`
       : 'There is no stock on hand, so this sets the cost basis for future receipts.';
-    if (!window.confirm(`Correct unit cost from ${formatRwf(product.purchase_price)} to ${formatRwf(unitCost)}? ${inventoryEffect} Previous purchase and sale records will not be changed.`)) return;
+    if (!await confirm({ title: 'Correct unit cost?', message: `Correct unit cost from ${formatRwf(product.purchase_price)} to ${formatRwf(unitCost)}? ${inventoryEffect} Previous purchase and sale records will not be changed.`, confirmLabel: 'Correct unit cost' })) return;
 
     setCorrectingCost(true);
     setError('');
@@ -253,15 +291,29 @@ export default function ProductsPage() {
   };
 
   return (
-    <div className="p-6">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-2">Product Management</h1>
-        <p className="text-gray-600 dark:text-gray-400">
-          Add, update, search, and remove unavailable products.
-        </p>
-      </div>
+    <main className="page-content">
+      <PageHeader title="Product management" description="Add and update jewelry, manage product photos, and review stock at a glance." />
 
-      <form onSubmit={handleSubmit} className="bg-white dark:bg-gray-800 rounded-lg shadow p-6 mb-8">
+      <section aria-label="Product summary" className="mb-6 grid gap-3 sm:grid-cols-3">
+        <article className="flex items-center gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-700 dark:bg-gray-800">
+          <span className="rounded-lg bg-blue-50 p-2 text-blue-800 dark:bg-blue-950 dark:text-blue-200"><Boxes className="size-5" /></span>
+          <div><p className="text-sm text-gray-500 dark:text-gray-400">Products</p><p className="text-xl font-semibold">{loading ? '—' : products.length}</p></div>
+        </article>
+        <article className="flex items-center gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-700 dark:bg-gray-800">
+          <span className="rounded-lg bg-amber-50 p-2 text-amber-800 dark:bg-amber-950 dark:text-amber-200"><AlertTriangle className="size-5" /></span>
+          <div><p className="text-sm text-gray-500 dark:text-gray-400">Need restocking</p><p className="text-xl font-semibold">{loading ? '—' : lowStockCount}</p></div>
+        </article>
+        <article className="flex items-center gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-700 dark:bg-gray-800">
+          <span className="rounded-lg bg-emerald-50 p-2 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"><PackagePlus className="size-5" /></span>
+          <div><p className="text-sm text-gray-500 dark:text-gray-400">Units on hand</p><p className="text-xl font-semibold">{loading ? '—' : inventoryUnits.toLocaleString()}</p><p className="text-xs text-gray-500">Inventory value {formatRwf(inventoryValue)}</p></div>
+        </article>
+      </section>
+
+      <form onSubmit={handleSubmit} className="mb-8 rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-700 dark:bg-gray-800 sm:p-6">
+        <div className="mb-5 border-b border-gray-200 pb-4 dark:border-gray-700">
+          <h2 className="text-lg font-semibold">{editingId ? 'Edit product' : 'Add a product'}</h2>
+          <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">{editingId ? 'Update product details. Stock and unit cost changes are recorded in their dedicated workflows.' : 'Start with the name, category, and selling price. Add a photo and optional details below.'}</p>
+        </div>
         {[[
             ['Product Name', 'name', 'text'],
             ['Category', 'category', 'text'],
@@ -315,10 +367,6 @@ export default function ProductsPage() {
             return section === 0 ? <div key={section}>{controls}</div> : <details key={section} open={detailsOpen}
               onToggle={event => setDetailsOpen(event.currentTarget.open)} className="mt-4">
               <summary className="mb-3 cursor-pointer">{editingId ? 'Product details and inventory' : 'Optional details and opening stock'}</summary>{controls}
-              <label className="mt-3 block">Product photo
-                <input key={editingId ?? 'new'} type="file" accept="image/jpeg,image/png,image/webp" className="block"
-                  onChange={event => setPhoto(event.target.files?.[0])} />
-              </label>
               {editingId && isAdmin && <section className="mt-6 border-t border-gray-200 pt-4 dark:border-gray-700">
                 <h3 className="font-semibold">Correct unit cost</h3>
                 <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
@@ -368,16 +416,31 @@ export default function ProductsPage() {
               </section>}
             </details>;
           })}
+        <ProductPhotoField
+          imageUrl={editingId && products.find(product => product.id === editingId)?.has_image
+            ? `/api/products/${editingId}/image?v=${imageVersion}` : undefined}
+          selectedFile={photo}
+          onSelectedFile={setPhoto}
+          removeExisting={removePhoto}
+          onRemoveExisting={setRemovePhoto}
+          disabled={saving || correctingCost}
+          onCameraOpenChange={setPhotoCameraOpen}
+          onValidationStateChange={setPhotoValidating}
+        />
         <datalist id="product-families">{[...new Set(products.map(product => product.family).filter(Boolean))].map(family =>
           <option key={family} value={family ?? ''} />)}</datalist>
         <datalist id="product-categories">{[...new Set([...(preferences?.categories ?? []), ...products.map(row => row.category)])].map(category => <option key={category} value={category} />)}</datalist>
         <datalist id="product-suppliers">{[...new Set([...supplierNames,...products.map(row => row.supplier)].filter(Boolean))].map(name => <option key={name} value={name} />)}</datalist>
         {form.sku.trim() && products.some(row => row.id !== editingId && row.sku?.toLowerCase() === form.sku.trim().toLowerCase()) &&
           <p role="status" className="mt-2 text-sm text-red-700">This SKU already belongs to another product.</p>}
-        <button disabled={saving || correctingCost} className="mt-5 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2 text-white hover:bg-blue-700 disabled:opacity-50">
+        <button disabled={saving || correctingCost || photoCameraOpen || photoValidating} className="mt-5 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2 text-white hover:bg-blue-700 disabled:opacity-50">
           <Plus size={18} />
           {editingId ? 'Update Product' : 'Add Product'}
         </button>
+        {editingId && <button type="button" onClick={cancelProductEdit} disabled={saving || correctingCost || photoCameraOpen || photoValidating}
+          className="ml-2 mt-5 rounded-lg border border-gray-300 px-5 py-2 text-sm font-medium hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:hover:bg-gray-700">
+          Cancel
+        </button>}
       </form>
       {isAdmin && <ProductImport onImported={loadProducts} />}
 
@@ -387,18 +450,24 @@ export default function ProductsPage() {
         </div>
       )}
 
-      <div className="mb-4 relative">
+      <section aria-label="Product list" className="space-y-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div><h2 className="text-lg font-semibold">Product catalogue</h2><p className="text-sm text-gray-600 dark:text-gray-300">{loading ? 'Loading products…' : `${filteredProducts.length} of ${products.length} products`}</p></div>
+      <div className="relative w-full sm:max-w-md">
         <Search className="absolute left-3 top-3 h-5 w-5 text-gray-400" />
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search products..."
-          className="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 py-2 pl-10 pr-4 outline-none focus:ring-2 focus:ring-blue-500"
+          aria-label="Search products"
+          placeholder="Search name, SKU, category or supplier"
+          className="min-h-11 w-full rounded-lg border border-gray-300 bg-white py-2 pl-10 pr-10 outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-800"
         />
+        {query && <button type="button" onClick={() => setQuery('')} aria-label="Clear product search" className="absolute right-2 top-2 rounded p-1.5 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700"><X className="size-4" /></button>}
+      </div>
       </div>
 
-      <div className="bg-white dark:bg-gray-800 rounded-lg shadow overflow-x-auto">
-        <table className="w-full">
+      <div data-table-scroll role="region" aria-label="Product catalogue table; scroll horizontally for more columns" tabIndex={0} className="hidden overflow-x-auto rounded-xl border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-800 md:block">
+        <table className="w-full min-w-[900px]">
           <thead className="bg-gray-50 dark:bg-gray-700">
             <tr>
               {['Product', 'Category', 'Purchase', 'Selling', 'Quantity', 'Supplier', 'Date Added', 'Actions'].map((heading) => (
@@ -416,7 +485,8 @@ export default function ProductsPage() {
             ) : filteredProducts.length === 0 ? (
               <tr>
                 <td colSpan={8} className="px-6 py-12 text-center text-gray-600 dark:text-gray-400">
-                  No products found.
+                  <p className="font-medium">{query ? 'No products match your search.' : 'Your catalogue is empty.'}</p>
+                  <p className="mt-1 text-sm">{query ? 'Try another name, SKU, category or supplier.' : 'Add your first product using the form above.'}</p>
                 </td>
               </tr>
             ) : filteredProducts.map((product) => (
@@ -435,7 +505,9 @@ export default function ProductsPage() {
                 <td className="px-6 py-4">{formatRwf(product.purchase_price)}</td>
                 <td className="px-6 py-4">{formatRwf(product.selling_price)}</td>
                 <td className="px-6 py-4">
-                  <p>{product.quantity} available</p>
+                  <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${product.quantity <= product.minimum_quantity ? 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200' : 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200'}`}>
+                    {product.quantity <= product.minimum_quantity ? 'Low stock' : 'In stock'} · {product.quantity}
+                  </span>
                   {!!product.awaiting_receipt && <p className="text-xs">{product.awaiting_receipt} awaiting receipt</p>}
                   {!!product.damaged_recorded && <p className="text-xs">{product.damaged_recorded} damaged recorded</p>}
                   {!!product.missing_recorded && <p className="text-xs">{product.missing_recorded} missing recorded</p>}
@@ -463,6 +535,22 @@ export default function ProductsPage() {
           </tbody>
         </table>
       </div>
-    </div>
+      <div className="grid gap-3 md:hidden">
+        {loading ? <div className="rounded-xl border bg-white p-5 text-sm text-gray-500 dark:border-gray-700 dark:bg-gray-800">Loading products…</div>
+          : filteredProducts.length === 0 ? <div className="rounded-xl border bg-white p-6 text-center dark:border-gray-700 dark:bg-gray-800"><p className="font-medium">{query ? 'No products match your search.' : 'Your catalogue is empty.'}</p><p className="mt-1 text-sm text-gray-500">{query ? 'Try another search.' : 'Add your first product using the form above.'}</p></div>
+            : filteredProducts.map(product => <article key={product.id} className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-700 dark:bg-gray-800">
+              <div className="flex items-start gap-3">
+                {product.has_image ? <Image unoptimized width={64} height={64} alt={`${product.name} product photo`} className="size-16 shrink-0 rounded-lg object-cover" src={`/api/products/${product.id}/image?v=${imageVersion}`} />
+                  : <div aria-hidden="true" className="grid size-16 shrink-0 place-items-center rounded-lg bg-gray-100 text-gray-400 dark:bg-gray-700"><Boxes className="size-6" /></div>}
+                <div className="min-w-0 flex-1"><h3 className="truncate font-semibold">{product.name}</h3><p className="text-sm text-gray-500">{product.sku || 'No SKU'} · {product.category}</p>
+                  <p className={`mt-2 inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${product.quantity <= product.minimum_quantity ? 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200' : 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200'}`}>{product.quantity <= product.minimum_quantity ? 'Low stock' : 'In stock'} · {product.quantity}</p>
+                </div>
+              </div>
+              <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-gray-100 pt-3 text-sm dark:border-gray-700"><div><dt className="text-gray-500">Selling price</dt><dd className="font-medium">{formatRwf(product.selling_price)}</dd></div><div><dt className="text-gray-500">Unit cost</dt><dd className="font-medium">{formatRwf(product.purchase_price)}</dd></div><div><dt className="text-gray-500">Supplier</dt><dd className="truncate">{product.supplier || '—'}</dd></div><div><dt className="text-gray-500">Added</dt><dd>{new Date(product.created_at).toLocaleDateString()}</dd></div></dl>
+              <div className="mt-4 flex gap-2 border-t border-gray-100 pt-3 dark:border-gray-700"><button type="button" onClick={() => editProduct(product)} className="inline-flex min-h-10 flex-1 items-center justify-center gap-2 rounded-lg border border-gray-300 text-sm font-medium hover:bg-gray-50 dark:border-gray-600 dark:hover:bg-gray-700"><Edit2 className="size-4" /> Edit</button>{isAdmin && <button type="button" onClick={() => void deleteProduct(product.id)} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-red-200 px-3 text-sm font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950"><Trash2 className="size-4" /><span className="sr-only">Archive</span></button>}</div>
+            </article>)}
+      </div>
+      </section>
+    </main>
   );
 }

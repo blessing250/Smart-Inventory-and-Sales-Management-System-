@@ -134,5 +134,9 @@ export interface DashboardStats {
   pending_shipments: number;
   unresolved_shipments: number;
   gross_profit_today: number;
+  cash_received_today: number;
+  mobile_money_received_today: number;
+  low_stock_count: number;
+  out_of_stock_count: number;
   low_stock_items: Product[];
 }

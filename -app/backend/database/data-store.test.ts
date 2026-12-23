@@ -45,6 +45,25 @@ test('the product request accepts zero opening stock and a zero reorder threshol
   }).success).toBe(true);
 });
 
+test('product photos can be replaced and removed without changing the product record', () => {
+  const stock = product();
+  const original = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const replacement = Buffer.from([0xff, 0xd8, 0xff, 0x00]);
+
+  store.saveProductImage(stock.id, 'image/png', original, owner);
+  expect(store.getProductImage(stock.id)).toEqual({ content_type: 'image/png', contents: original });
+  store.saveProductImage(stock.id, 'image/jpeg', replacement, owner);
+  expect(store.getProductImage(stock.id)).toEqual({ content_type: 'image/jpeg', contents: replacement });
+  expect(store.getProductById(stock.id)?.has_image).toBe(1);
+
+  expect(store.removeProductImage(stock.id, owner)).toBe(true);
+  expect(store.removeProductImage(stock.id, owner)).toBe(false);
+  expect(store.getProductImage(stock.id)).toBeUndefined();
+  expect(store.getProductById(stock.id)?.has_image).toBe(0);
+  expect(db.prepare("SELECT action FROM audit_log WHERE entity_id = ? AND action = 'product.image_removed'").get(stock.id))
+    .toBeDefined();
+});
+
 afterAll(() => postgresFixture?.close());
 
 test('owner recovery invalidates a prior session without changing the account identity', async () => {
@@ -118,7 +137,7 @@ test('friendly business numbers preserve UUID links and are searchable in histor
   const purchase = store.createPurchase('Numbered supplier',[{ product_id:stock.id,quantity:1,unit_cost:1000 }],
     owner,'RWF',1000000,'INVOICE-1',supplier.id);
   const shipment = store.createShipment('TRACKING-1','Agent',owner);
-  const sale = store.createSale(null,'Credit',[{ product_id:stock.id,quantity:1 }],owner,0,undefined,undefined,customer.id);
+  const sale = store.createSale(null,'Cash',[{ product_id:stock.id,quantity:1 }],owner,0,undefined,undefined,customer.id);
   const payment = store.createPayment({ sale_id:sale.id,amount:100,method:'Cash',status:'Paid',
     provider_reference:'MOMO-REFERENCE-1',account:'Cash' },owner);
   const input = expenseInput.parse({ request_key:randomUUID(),account:'Cash',amount:50,category:'Packaging',
@@ -341,21 +360,22 @@ test('mixed checkout uses eligible accounts, protects its retry key and applies 
   const bank = store.createAccount('Business bank', 'Bank Transfer', owner).id;
   const items = [{ product_id: stock.id, quantity: 2 }];
   const payments = [{ method: 'Mobile Money' as const, amount: 4000, account: mobile, reference_number: 'momo-payment' },
-    { method: 'Cash' as const, amount: 2000, account: 'Cash' }, { method: 'Bank Transfer' as const, amount: 1000, account: bank }];
+    { method: 'Cash' as const, amount: 2000, account: 'Cash' }, { method: 'Mobile Money' as const, amount: 1000, account: mobile, reference_number: 'momo-payment-two' }];
   const checkout = () => store.createSale('Customer', 'Mobile Money', items, owner, undefined, undefined, 'retry-a', undefined, payments);
-  store.setAccountActive(bank, false, owner);
+  store.setAccountActive(mobile, false, owner);
   expect(checkout).toThrow(/active account/);
   expect(store.getSales()).toHaveLength(0);
   expect(store.getProductById(stock.id)?.quantity).toBe(2);
-  store.setAccountActive(bank, true, owner);
+  store.setAccountActive(mobile, true, owner);
+  expect(store.getAccountBalances().some(row => row.id === bank)).toBe(true);
   const sale = checkout();
   expect(checkout().id).toBe(sale.id);
   expect(() => store.createSale('Other', 'Mobile Money', items, owner, undefined, undefined, 'retry-a', undefined, payments)).toThrow(/different sale/);
   expect(store.getSales()[0].balance).toBe(3000);
-  expect(store.getAccountBalances().find(row => row.id === mobile)?.balance).toBe(4000);
+  expect(store.getAccountBalances().find(row => row.id === mobile)?.balance).toBe(5000);
   const line = store.getSales()[0].items[0];
   expect(store.returnSaleItem({ item: line.id, quantity: 1, account: mobile, reason: 'approved', restock: true, reference: 'return' }, owner).refund).toBe(2000);
-  expect(store.getAccountBalances().find(row => row.id === mobile)?.balance).toBe(2000);
+  expect(store.getAccountBalances().find(row => row.id === mobile)?.balance).toBe(3000);
 });
 
 test('history filters in Kigali before stable SQL pagination and clamps empty pages', () => {
@@ -464,13 +484,13 @@ test('same-name contacts remain separate and renaming preserves links and transa
   const first = store.saveContact(contact, owner);
   const second = store.saveContact(contact, owner);
   const stock = product(3);
-  const sale = store.createSale(null, 'Credit', [{ product_id: stock.id, quantity: 1 }], owner, undefined, undefined, undefined, first.id);
+  const sale = store.createSale(null, 'Cash', [{ product_id: stock.id, quantity: 1 }], owner, 0, undefined, undefined, first.id);
   expect(store.getContacts().find(row => row.id === second.id)?.sales).toEqual([]);
   store.saveContact({ ...contact, id: first.id, name: 'Updated Name' }, owner);
   expect(store.getContacts().find(row => row.id === first.id)).toMatchObject({
     name: 'Updated Name', sales: [{ id: sale.id, customer_name: 'Same Name' }],
   });
-  const legacy = store.createSale('Same Name', 'Credit', [{ product_id: stock.id, quantity: 1 }], owner);
+  const legacy = store.createSale('Same Name', 'Cash', [{ product_id: stock.id, quantity: 1 }], owner, 0);
   expect(store.getUnlinkedContacts()).toContainEqual(expect.objectContaining({ id: legacy.id }));
   store.linkContact(legacy.id, 'sale', second.id, owner);
   expect(store.getContacts().find(row => row.id === second.id)?.sales[0].id).toBe(legacy.id);
@@ -648,8 +668,8 @@ test('an online order changes inventory only once on confirmation', () => {
   const item = product(2);
   const order = store.createOnlineOrder('Customer', 'Phone', 'WhatsApp', [{ product_id: item.id, quantity: 1 }], owner);
   expect(store.getSales()).toHaveLength(0);
-  store.changeOnlineOrder(order.id, 'confirm', owner, 'Credit');
-  expect(() => store.changeOnlineOrder(order.id, 'confirm', owner, 'Credit')).toThrow(/cannot/);
+  store.changeOnlineOrder(order.id, 'confirm', owner, 'Cash', 0);
+  expect(() => store.changeOnlineOrder(order.id, 'confirm', owner, 'Cash', 0)).toThrow(/cannot/);
   expect(store.getProductById(item.id)?.quantity).toBe(1);
   expect(store.getSales()).toHaveLength(1);
 });

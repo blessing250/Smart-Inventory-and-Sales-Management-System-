@@ -5,7 +5,8 @@ import { postBusiness, readBusiness } from '@/frontend/lib/business-client';
 import { formatRwf } from '@/shared/finance/currency';
 import type { Product } from '@/shared/types/inventory';
 import { ContactSelect } from '@/frontend/components/contact-select';
-import { usePreferences } from '@/frontend/lib/use-preferences';
+import { PageHeader } from '@/frontend/components/page-header';
+import { useNotifications } from '@/frontend/components/notifications';
 
 type Order = {
   id: string; customer_name: string; contact: string; source: string; status: string; delivery_status: string;
@@ -15,7 +16,7 @@ const input = 'block w-full rounded border p-2 dark:bg-gray-800';
 const button = 'rounded bg-blue-700 px-3 py-2 text-white disabled:opacity-50';
 
 export default function OrdersPage() {
-  const preferences = usePreferences();
+  const { confirm } = useNotifications();
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [message, setMessage] = useState('');
@@ -58,8 +59,8 @@ export default function OrdersPage() {
   }
 
   return (
-    <main className="space-y-5 p-6">
-      <h1 className="text-3xl font-bold">Online orders</h1>
+    <main className="page-content space-y-5">
+      <PageHeader title="Online orders" description="Record incoming orders and follow them through confirmation, payment, delivery, or collection." />
       {message && <p role="status">{message}</p>}
       <form className="grid gap-3 rounded-lg bg-white p-5 shadow dark:bg-gray-800 sm:grid-cols-2" onSubmit={create}>
         <label>Customer<input required={!customerId} name="customer" className={input} /></label>
@@ -87,21 +88,22 @@ export default function OrdersPage() {
         <ul>{order.items.map(item => <li key={item.product_id}>{item.quantity} × {item.name} ({formatRwf(item.price)} each)</li>)}</ul>
         <p>Total {formatRwf(order.items.reduce((total, item) => total + item.price * item.quantity, 0))}
           {order.balance !== null && <> · Outstanding {formatRwf(order.balance)}</>}</p>
-        {order.status === 'Pending' && <form className="grid gap-3 sm:grid-cols-2" onSubmit={event => {
+        {order.status === 'Pending' && <form className="grid gap-3 sm:grid-cols-2" onSubmit={async event => {
           event.preventDefault();
-          if (!window.confirm('Confirm this order and record the sale?')) return;
-          const values = new FormData(event.currentTarget);
+          const form = event.currentTarget;
+          if (!await confirm({ title: 'Confirm order?', message: 'This will record the sale and its payment details.', confirmLabel: 'Confirm sale' })) return;
+          const values = new FormData(form);
           void save({ action: 'confirm', id: order.id, method: values.get('method'),
             paid: values.get('paid') === '' ? undefined : Number(values.get('paid')) });
         }}>
           <label>Payment method<select name="method" className={input}>
-            {(['Credit', 'Cash', 'Mobile Money', 'Bank Transfer'] as const).map(method =>
-              <option key={method} value={method}>{preferences?.payment_labels[method] ?? method}</option>)}
+            {(['Cash', 'Mobile Money'] as const).map(method =>
+              <option key={method} value={method}>{method}</option>)}
           </select></label>
           <label>Amount received (RWF)<input name="paid" type="number" min={0} placeholder="Blank uses method default" className={input} /></label>
           <button disabled={busy} className={button}>Confirm sale</button>
-          <button type="button" disabled={busy} className="rounded border p-2" onClick={() => {
-            if (window.confirm('Cancel this pending order?')) void save({ action: 'cancel', id: order.id });
+          <button type="button" disabled={busy} className="rounded border p-2" onClick={async () => {
+            if (await confirm({ title: 'Cancel pending order?', message: 'The pending order will be cancelled.', confirmLabel: 'Cancel order', destructive: true })) void save({ action: 'cancel', id: order.id });
           }}>Cancel order</button>
         </form>}
         {order.status === 'Confirmed' && <label className="block">Delivery or collection<select className={input} disabled={busy} value={order.delivery_status}

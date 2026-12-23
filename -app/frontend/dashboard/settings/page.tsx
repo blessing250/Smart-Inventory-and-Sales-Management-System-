@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { signOut } from 'next-auth/react';
 import { readBusiness, postBusiness } from '@/frontend/lib/business-client';
 import type { Preferences } from '@/shared/types/preferences';
+import { PageHeader } from '@/frontend/components/page-header';
 
 type Settings = {
   business: { name: string; address: string; phone: string; receipt_footer: string };
@@ -43,8 +44,7 @@ export default function SettingsPage() {
         };
         await postBusiness('/api/settings', { ...values, preferences: {
           categories: lines('categories'), channels: lines('channels'), expense_categories: lines('expense_categories'),
-          payment_labels: Object.fromEntries(['Cash', 'Mobile Money', 'Bank Transfer', 'Credit']
-            .map(key => [key, String(values[key] ?? '').trim()]).filter(([, value]) => value)),
+          payment_labels: { Cash: 'Cash', 'Mobile Money': 'Mobile Money' },
           cny_rate_micros: rate('cny'), usd_rate_micros: rate('usd'),
         } });
         setMessage('Business settings saved.');
@@ -57,8 +57,8 @@ export default function SettingsPage() {
   }
 
   return (
-    <main className="space-y-5 p-6">
-      <h1 className="text-3xl font-bold">Settings</h1>
+    <main className="page-content space-y-5">
+      <PageHeader title="Settings" description="Update business details, receipts, owner information, and reusable labels." />
       {message && <p role="status">{message}</p>}
       {!settings && !message && <p>Loading settings…</p>}
       {settings && <div className="grid gap-5 lg:grid-cols-2">
@@ -73,12 +73,6 @@ export default function SettingsPage() {
             defaultValue={settings.preferences.expense_categories?.join('\n')} className={field} /></label>
           <label className="block">Product categories (one per line)<textarea name="categories" defaultValue={settings.preferences.categories.join('\n')} className={field} /></label>
           <label className="block">Sales channels (one per line)<textarea name="channels" defaultValue={settings.preferences.channels.join('\n')} className={field} /></label>
-          <fieldset className="grid gap-2 sm:grid-cols-2">
-            <legend>Payment display names</legend>
-            {(['Cash', 'Mobile Money', 'Bank Transfer', 'Credit'] as const).map(key => <label key={key}>{key}
-              <input name={key} placeholder={key} defaultValue={settings.preferences.payment_labels[key]} className={field} />
-            </label>)}
-          </fieldset>
           <fieldset className="grid gap-2 sm:grid-cols-2">
             <legend>Exchange-rate defaults for new purchases</legend>
             <label>RWF per CNY<input name="cny" type="number" min="0.000001" max={10000} step="0.000001"

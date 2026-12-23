@@ -5,6 +5,8 @@ import { readBusiness, postBusiness } from '@/frontend/lib/business-client';
 import { formatRwf } from '@/shared/finance/currency';
 import type { Sale, Purchase } from '@/shared/types/inventory';
 import { ContactSelect } from '@/frontend/components/contact-select';
+import { PageHeader } from '@/frontend/components/page-header';
+import { useNotifications } from '@/frontend/components/notifications';
 
 type Contact = {
   id: string; contact_no: string | null; name: string; kind: string; phone: string; email: string; location: string; balance: number;
@@ -14,6 +16,7 @@ const field = 'block w-full rounded border p-2 dark:bg-gray-800';
 type Unlinked = { id: string; reference: string; kind: 'sale' | 'purchase' | 'order'; name: string; recorded_at: string };
 
 export default function ContactsPage() {
+  const { confirm } = useNotifications();
   const [contacts, setContacts] = useState<Contact[]>();
   const [selection, setSelection] = useState<Contact>();
   const [message, setMessage] = useState('');
@@ -47,7 +50,7 @@ export default function ContactsPage() {
   const selectedTransaction = unlinked.find(row => row.id === transaction);
   async function link(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedTransaction || !contact || !window.confirm('Link this historical transaction to the selected contact?')) return;
+    if (!selectedTransaction || !contact || !await confirm({ title: 'Link transaction?', message: 'This will assign the historical transaction to the selected contact.', confirmLabel: 'Link transaction' })) return;
     setBusy(true);
     try {
       const response = await fetch('/api/contacts', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
@@ -67,8 +70,8 @@ export default function ContactsPage() {
   }
 
   return (
-    <main className="space-y-5 p-6">
-      <h1 className="text-3xl font-bold">Contacts</h1>
+    <main className="page-content space-y-5">
+      <PageHeader title="Customers and suppliers" description="Manage contact details and link unassigned sales, purchases, and orders." />
       {message && <p role="status">{message}</p>}
       {!contacts && !message && <p>Loading contacts…</p>}
       <form key={selection?.id || 'new'} onSubmit={save} className="grid gap-3 rounded-lg bg-white p-5 shadow dark:bg-gray-800 sm:grid-cols-2">

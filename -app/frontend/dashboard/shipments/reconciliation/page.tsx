@@ -1,5 +1,7 @@
 'use client';
 
+import { PageHeader } from '@/frontend/components/page-header';
+
 import { useEffect, useState, type FormEvent } from 'react';
 import { readBusiness, postBusiness } from '@/frontend/lib/business-client';
 import { formatRwf } from '@/shared/finance/currency';
@@ -127,8 +129,8 @@ export default function ReconciliationPage() {
       return false;
     } finally { setBusy(false); }
   }
-  return <main className="space-y-5 p-6">
-    <h1 className="text-3xl font-bold">Shipment financial reconciliation</h1>
+  return <main className="page-content space-y-5">
+    <PageHeader title="Shipment exceptions" description="Review damage and shortages, manage claims, and record approved credits, recoveries, or losses." />
     {message && <p role="status">{message}</p>}
     {!rows && !message && <p>Loading discrepancies…</p>}
     {rows?.length === 0 && <p>No shipment discrepancies have been recorded.</p>}

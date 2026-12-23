@@ -1,7 +1,8 @@
 ﻿import { dataStore } from '@/backend/database/data-store';
 import { ownerRoute } from '@/backend/auth/auth-utils';
 export const GET = ownerRoute(() => ({
-  stats: dataStore.getDashboardStats(), products: dataStore.getProducts(), sales: dataStore.getSales().slice(0, 10),
-  activities: dataStore.getFinance().transactions.slice(0, 6), purchases: dataStore.getPurchases().slice(0, 6),
-  accountBalances: dataStore.getAccountBalances(),
+  stats: dataStore.getDashboardStats(), products: dataStore.getProducts(4), sales: dataStore.getSales(10),
+  activities: dataStore.getRecentDashboardActivities(6), purchases: dataStore.getPurchases(6),
+  stockMovements: dataStore.getRecentDashboardStock(6), bestSellers: dataStore.getDashboardBestSellers(30),
+  accountBalances: dataStore.getAccountBalances(), salesTrend: dataStore.getDashboardTrend(14),
 }));

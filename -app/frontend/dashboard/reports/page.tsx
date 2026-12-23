@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Download, FileSpreadsheet, FileText } from 'lucide-react';
 import { useSession } from 'next-auth/react';
 import { formatRwf } from '@/shared/finance/currency';
+import { PageHeader } from '@/frontend/components/page-header';
 import { OperationalReports } from '@/frontend/components/operational-reports';
 
 type ReportsResponse = {
@@ -78,32 +79,25 @@ export default function ReportsPage() {
 
   if (!isAdmin) {
     return (
-      <div className="p-6">
+      <main className="page-content">
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-6 text-amber-800">
           Financial reports are available to admin users only.
         </div>
-      </div>
+      </main>
     );
   }
 
   return (
-    <div className="p-6">
-      <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-2">Reports</h1>
-          <p className="text-gray-600 dark:text-gray-400">
-            Daily and monthly reporting for sales, purchases, stock, and profit.
-          </p>
-        </div>
-        <div className="flex gap-3">
-          <a href={`/api/reports/export?format=pdf&${period}`} className="inline-flex items-center gap-2 rounded-lg border border-gray-300 px-4 py-2 hover:bg-gray-50 dark:border-gray-600 dark:hover:bg-gray-800">
+    <main className="page-content">
+      <PageHeader title="Reports" description="Daily and monthly reporting for sales, purchases, stock, and profit."
+        actions={<>
+          <a href={`/api/reports/export?format=pdf&${period}`} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-gray-300 px-4 py-2 hover:bg-gray-50 dark:border-gray-600 dark:hover:bg-gray-800">
             <FileText size={18} /> PDF
           </a>
-          <a href={`/api/reports/export?format=excel&${period}`} className="inline-flex items-center gap-2 rounded-lg border border-gray-300 px-4 py-2 hover:bg-gray-50 dark:border-gray-600 dark:hover:bg-gray-800">
+          <a href={`/api/reports/export?format=excel&${period}`} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-gray-300 px-4 py-2 hover:bg-gray-50 dark:border-gray-600 dark:hover:bg-gray-800">
             <FileSpreadsheet size={18} /> Excel
           </a>
-        </div>
-      </div>
+        </>} />
 
       {error && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</div>}
 
@@ -134,7 +128,7 @@ export default function ReportsPage() {
           <div className="p-6 border-b border-gray-200 dark:border-gray-700">
             <h2 className="text-lg font-semibold">Daily Report</h2>
           </div>
-          <div className="overflow-x-auto">
+          <div data-table-scroll role="region" aria-label="Sales report table; scroll horizontally for more columns" tabIndex={0} className="overflow-x-auto">
             <table className="w-full">
               <thead className="bg-gray-50 dark:bg-gray-700">
                 <tr>
@@ -201,6 +195,6 @@ export default function ReportsPage() {
         </div>
       </div>
       <OperationalReports key={period} period={period} />
-    </div>
+    </main>
   );
 }

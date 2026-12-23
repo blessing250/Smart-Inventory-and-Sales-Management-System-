@@ -1,5 +1,7 @@
 'use client';
 
+import { PageHeader } from '@/frontend/components/page-header';
+
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { useSession } from 'next-auth/react';
@@ -172,13 +174,8 @@ export default function PurchasesPage() {
   }
 
   return (
-    <div className="p-6">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-2">Purchase Management</h1>
-        <p className="text-gray-600 dark:text-gray-400">
-          Track supplier purchases and calculate total purchase cost automatically.
-        </p>
-      </div>
+    <main className="page-content">
+      <PageHeader title="Purchases" description="Record supplier orders, confirm actual costs, and track receiving and landed-cost progress." />
 
       <div className="grid lg:grid-cols-3 gap-6">
         <form onSubmit={handleSubmit} className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
@@ -249,7 +246,7 @@ export default function PurchasesPage() {
           </div>
         </form>
 
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow overflow-x-auto lg:col-span-2">
+        <div data-table-scroll role="region" aria-label="Purchases table; scroll horizontally for more columns" tabIndex={0} className="bg-white dark:bg-gray-800 rounded-lg shadow overflow-x-auto lg:col-span-2">
           <table className="w-full">
             <thead className="bg-gray-50 dark:bg-gray-700">
               <tr>
@@ -287,6 +284,6 @@ export default function PurchasesPage() {
           </table>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

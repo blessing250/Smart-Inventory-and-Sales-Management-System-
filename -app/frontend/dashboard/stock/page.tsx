@@ -1,13 +1,17 @@
 'use client';
 
+import { PageHeader } from '@/frontend/components/page-header';
+
 import { FormEvent, useEffect, useState } from 'react';
 import { ArrowDownCircle, ArrowUpCircle, AlertTriangle } from 'lucide-react';
 import type { Product, StockMovement } from '@/shared/types/inventory';
+import { useNotifications } from '@/frontend/components/notifications';
 
 type Count = { id: string; name: string; expected: number; counted: number; reason: string; recorded_at: string };
 type Stock = { products: Product[]; movements: StockMovement[]; counts: Count[] };
 
 export default function StockPage() {
+  const { confirm } = useNotifications();
   const [products, setProducts] = useState<Product[]>([]);
   const [productId, setProductId] = useState('');
   const [reason, setReason] = useState('');
@@ -81,7 +85,7 @@ export default function StockPage() {
 
   async function count(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selected || !window.confirm('Save this count and apply any stock difference?')) return;
+    if (!selected || !await confirm({ title: 'Apply stock count?', message: 'Save this count and apply any stock difference?', confirmLabel: 'Apply stock count' })) return;
     const form = event.currentTarget;
     const values = new FormData(form);
     setSavingCount(true);
@@ -102,13 +106,8 @@ export default function StockPage() {
   }
 
   return (
-    <div className="p-6">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-2">Stock Management</h1>
-        <p className="text-gray-600 dark:text-gray-400">
-          Track stock in and stock out movements with automatic quantity updates.
-        </p>
-      </div>
+    <main className="page-content">
+      <PageHeader title="Stock" description="Record stock movements, perform physical counts, and review inventory history." />
 
       <div className="grid lg:grid-cols-3 gap-6 mb-8">
         <form onSubmit={handleMovement} className="bg-white dark:bg-gray-800 rounded-lg shadow p-6 lg:col-span-1">
@@ -145,7 +144,7 @@ export default function StockPage() {
           </div>
         </form>
 
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow overflow-x-auto lg:col-span-2">
+        <div data-table-scroll role="region" aria-label="Stock movements table; scroll horizontally for more columns" tabIndex={0} className="bg-white dark:bg-gray-800 rounded-lg shadow overflow-x-auto lg:col-span-2">
           <table className="w-full">
             <thead className="bg-gray-50 dark:bg-gray-700">
               <tr>
@@ -220,6 +219,6 @@ export default function StockPage() {
           ))}
         </div>
       </div>
-    </div>
+    </main>
   );
 }

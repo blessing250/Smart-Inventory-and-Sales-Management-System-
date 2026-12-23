@@ -1,5 +1,7 @@
 'use client';
 
+import { PageHeader } from '@/frontend/components/page-header';
+
 import { useEffect, useState, type FormEvent } from 'react';
 import { businessDate } from '@/shared/business-date';
 import { fixedInput, formatNative } from '@/shared/finance/native-display';
@@ -183,13 +185,8 @@ export default function ReconciliationPage() {
 
   const box = 'rounded-lg bg-white p-4 shadow dark:bg-gray-800';
   return (
-    <main className="space-y-5 p-4 sm:p-6">
-      <header>
-        <h1 className="text-3xl font-bold">Account reconciliation</h1>
-        <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">
-          Compare cash counts or provider statements with the account ledger. Differences never become income or expenses automatically.
-        </p>
-      </header>
+    <main className="page-content space-y-5">
+      <PageHeader title="Account reconciliation" description="Compare cash counts or statements with the ledger. Differences never become income or expenses automatically." />
       {message && <p role="status" className="rounded border border-blue-200 bg-blue-50 p-3 text-blue-900 dark:bg-blue-950 dark:text-blue-100">{message}</p>}
       <section className={box}>
         <label className="block max-w-xl font-medium">Financial account
@@ -209,7 +206,7 @@ export default function ReconciliationPage() {
           <button disabled={saving} className="w-full rounded bg-blue-700 p-2 text-white disabled:opacity-50">Save snapshot</button>
         </div>
       </form>}
-      <section className={`${box} overflow-x-auto`}>
+      <section data-table-scroll role="region" aria-label="Reconciliation history table; scroll horizontally for more columns" tabIndex={0} className={`${box} overflow-x-auto`}>
         <h2 className="mb-3 text-lg font-semibold">Reconciliation history</h2>
         {!reconciliations.length ? <p className="text-sm text-gray-600">No reconciliation history for this account yet.</p> :
           <table className="w-full min-w-175 text-left text-sm">
@@ -256,7 +253,7 @@ export default function ReconciliationPage() {
           <label>Amount ({account.currency})<input required name="amount" inputMode="decimal" className={input} /></label>
           <div className="flex items-end"><button disabled={saving} className="w-full rounded bg-blue-700 p-2 text-white disabled:opacity-50">Add transaction</button></div>
         </form>}
-        <div className="overflow-x-auto">
+        <div data-table-scroll role="region" aria-label="System transaction table; scroll horizontally for more columns" tabIndex={0} className="overflow-x-auto">
           <h3 className="mb-2 font-semibold">System transactions in the period</h3>
           {!systemEntries.length ? <p className="text-sm text-gray-600">No ledger transactions were recorded in this period.</p> :
             <table className="w-full min-w-190 text-left text-sm">
@@ -285,7 +282,7 @@ export default function ReconciliationPage() {
               })}</tbody>
             </table>}
         </div>
-        <div className="overflow-x-auto">
+        <div data-table-scroll role="region" aria-label="Statement transactions table; scroll horizontally for more columns" tabIndex={0} className="overflow-x-auto">
           <h3 className="mb-2 font-semibold">Statement transactions</h3>
           {!statementEntries.length ? <p className="text-sm text-gray-600">No statement lines added.</p> :
             <table className="w-full min-w-150 text-left text-sm">

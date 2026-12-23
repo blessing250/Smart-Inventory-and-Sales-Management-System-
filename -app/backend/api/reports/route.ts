@@ -14,5 +14,5 @@ export const GET = ownerRoute(request => {
   const pages = Math.max(1, Math.ceil(report.rows.length / pageParams.size));
   const page = Math.min(pageParams.page, pages);
   const start = (page - 1) * pageParams.size;
-  return { ...report, total: report.rows.length, page, pages, rows: report.rows.slice(start, start + pageParams.size) };
+  return { ...report, total: report.rows.length, page, size: pageParams.size, pages, rows: report.rows.slice(start, start + pageParams.size) };
 });

@@ -14,7 +14,7 @@ import type { HistoryQuery } from '../../shared/validation/history-input';
 import { saleBalanceSql } from './sale-balance-sql';
 import { expenseInput, type ExpenseInput, type ExpenseFilters } from '../../shared/validation/expense-input';
 import { importedProduct, type ProductImport } from '../../shared/validation/product-import';
-import type { ProductCostCorrectionInput } from '../../shared/validation/business-input';
+import type { PaymentMethod, ProductCostCorrectionInput } from '../../shared/validation/business-input';
 import { expenseReceiptUpload, type ExpenseReceiptUpload } from '../../shared/validation/expense-receipt';
 import type { ReconciliationCommand } from '../../shared/validation/reconciliation-input';
 
@@ -38,7 +38,8 @@ type ProductInput = Omit<Product, 'id' | 'created_at'>;
 type Line = { product_id: string; quantity: number };
 type SaleLine = Line & { price?: number; unit_discount?: number };
 type BusinessNumberPrefix = 'PAY' | 'SAL' | 'PUR' | 'SHP' | 'EXP' | 'CUS' | 'SUP';
-type PaymentInput = Omit<Payment, 'id' | 'payment_date' | 'payment_no' | 'provider_reference' | 'reference_number' | 'reversed'> &
+type PaymentInput = Omit<Payment, 'id' | 'payment_date' | 'payment_no' | 'provider_reference' | 'reference_number' | 'reversed' | 'method'> &
+  { method: PaymentMethod } &
   { reference_number?: string; provider_reference?: string | null; account?: string };
 type CheckoutPayment = Pick<PaymentInput, 'amount' | 'method' | 'reference_number' | 'provider_reference' | 'account'>;
 type FinanceEntry = {
@@ -251,14 +252,16 @@ export class DataStore {
     });
   }
 
-  getProducts() {
+  getProducts(limit?: number) {
+    const boundedLimit = Number.isInteger(limit) && (limit ?? 0) > 0 ? limit : undefined;
     return this.all<Product>(`SELECT p.*, f.name AS family, EXISTS(SELECT 1 FROM product_images WHERE product_id = p.id) AS has_image,
       (SELECT COALESCE(SUM(quantity - received_quantity - damaged_quantity - closed_quantity), 0) FROM purchase_receiving_status WHERE product_id = p.id) AS awaiting_receipt,
       (SELECT COALESCE(SUM(damaged_quantity), 0) FROM purchase_receiving_status WHERE product_id = p.id)
         + (SELECT COALESCE(SUM(quantity), 0) FROM stock_movements WHERE product_id = p.id AND disposition = 'Damaged') AS damaged_recorded,
       (SELECT COALESCE(SUM(r.missing), 0) FROM shipment_receiving_lines r JOIN purchase_items i ON i.id = r.purchase_item_id WHERE i.product_id = p.id)
         + (SELECT COALESCE(SUM(quantity), 0) FROM stock_movements WHERE product_id = p.id AND disposition = 'Missing') AS missing_recorded
-      FROM products p LEFT JOIN product_families f ON f.id = p.family_id WHERE p.archived_at IS NULL ORDER BY p.created_at DESC`);
+      FROM products p LEFT JOIN product_families f ON f.id = p.family_id WHERE p.archived_at IS NULL
+      ORDER BY p.created_at DESC,p.id DESC ${boundedLimit ? 'LIMIT ?' : ''}`, ...(boundedLimit ? [boundedLimit] : []));
   }
   getProductById(key: string) {
     return this.one<Product>(`SELECT p.*, f.name AS family, EXISTS(SELECT 1 FROM product_images WHERE product_id = p.id) AS has_image
@@ -276,6 +279,16 @@ export class DataStore {
         DO UPDATE SET content_type = excluded.content_type, contents = excluded.contents`, key, contentType, bytes);
       this.audit(actor, 'product.image_saved', key);
       return { id: key };
+    });
+  }
+
+  removeProductImage(key: string, actor: string) {
+    return this.write(() => {
+      this.product(key);
+      if (!this.getProductImage(key)) return false;
+      this.run('DELETE FROM product_images WHERE product_id = ?', key);
+      this.audit(actor, 'product.image_removed', key);
+      return true;
     });
   }
 
@@ -468,8 +481,10 @@ export class DataStore {
     });
   }
 
-  getPurchases() {
-    return this.all<Purchase>('SELECT * FROM purchases ORDER BY purchase_date DESC').map(purchase => ({
+  getPurchases(limit?: number) {
+    const boundedLimit = Number.isInteger(limit) && (limit ?? 0) > 0 ? limit : undefined;
+    return this.all<Purchase>(`SELECT * FROM purchases ORDER BY purchase_date DESC,id DESC ${boundedLimit ? 'LIMIT ?' : ''}`,
+      ...(boundedLimit ? [boundedLimit] : [])).map(purchase => ({
       ...purchase,
       balance: purchase.total_amount - this.supplierPaid(purchase.id),
       items: this.all<PurchaseReceiptStatus>('SELECT * FROM purchase_receiving_status WHERE purchase_id = ?', purchase.id),
@@ -682,8 +697,10 @@ export class DataStore {
     });
   }
 
-  getSales() {
-    return this.all<Sale>('SELECT * FROM sales ORDER BY sale_date DESC').map(sale => ({
+  getSales(limit?: number) {
+    const boundedLimit = Number.isInteger(limit) && (limit ?? 0) > 0 ? limit : undefined;
+    return this.all<Sale>(`SELECT * FROM sales ORDER BY sale_date DESC,id DESC ${boundedLimit ? 'LIMIT ?' : ''}`,
+      ...(boundedLimit ? [boundedLimit] : [])).map(sale => ({
       ...sale, balance: this.saleBalance(sale.id), items: this.all<SaleItem & { cost: number; name: string; returned: number }>(
         `SELECT i.*, p.name, (SELECT COALESCE(SUM(quantity), 0) FROM sale_returns WHERE sale_item_id = i.id) AS returned
         FROM sale_items i JOIN products p ON p.id = i.product_id WHERE sale_id = ?`, sale.id),
@@ -704,7 +721,7 @@ export class DataStore {
         ORDER BY p.payment_date,p.id`, key) };
   }
 
-  createSale(customer: string | null, method: Sale['payment_method'], items: SaleLine[], actor: string, paid?: number,
+  createSale(customer: string | null, method: PaymentMethod, items: SaleLine[], actor: string, paid?: number,
     channel = 'Physical shop', requestKey?: string, contact?: string, payments?: CheckoutPayment[]) {
     return this.write(() => {
       const payload = JSON.stringify({ customer, method, items, paid, channel, contact, payments });
@@ -720,7 +737,7 @@ export class DataStore {
     });
   }
 
-  private completeSale(customer: string | null, method: Sale['payment_method'], items: SaleLine[],
+  private completeSale(customer: string | null, method: PaymentMethod, items: SaleLine[],
     actor: string, paid: number | undefined, channel: string, contact?: string, payments?: CheckoutPayment[]) {
       const key = id();
       const time = now();
@@ -731,8 +748,8 @@ export class DataStore {
         return { ...line, price };
       });
       const total = sum(priced, line => line.price * line.quantity);
-      const payment = payments ? sum(payments, row => row.amount) : paid ?? (method === 'Credit' ? 0 : total);
-      if (!Number.isSafeInteger(total) || payment > total || (!payments && method === 'Credit' && payment > 0)) throw new BusinessError('Invalid initial payment.');
+      const payment = payments ? sum(payments, row => row.amount) : paid ?? total;
+      if (!Number.isSafeInteger(total) || payment > total) throw new BusinessError('Invalid initial payment.');
       if (total > payment && !customer?.trim()) throw new BusinessError('A customer name is required for an unpaid sale.');
     this.run('INSERT INTO sales (id, customer_name, total_amount, payment_method, sale_date, created_at, actor_id, channel, customer_id, sale_no) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       key, customer, total, method, time, time, actor, channel, contact ?? null, saleNo);
@@ -817,7 +834,7 @@ export class DataStore {
   }
 
   changeOnlineOrder(key: string, action: 'confirm' | 'cancel' | 'delivery', actor: string,
-    method?: Sale['payment_method'], paid?: number, delivery?: string) {
+    method?: PaymentMethod, paid?: number, delivery?: string) {
     return this.write(() => {
       const order = this.getOnlineOrders().find(row => row.id === key);
       if (!order) throw new BusinessError('Order was not found.');
@@ -842,6 +859,69 @@ export class DataStore {
       FROM payments p ORDER BY payment_date DESC`);
   }
 
+  getRecentDashboardActivities(limit = 6) {
+    const safeLimit = Math.max(1, Math.min(20, Math.trunc(limit)));
+    return this.all<{ id: string; kind: string; amount: number; recorded_at: string; category: string | null; display_reference: string }>(`
+      SELECT m.id,m.kind,m.amount,m.recorded_at,NULL AS category,
+        COALESCE(p.payment_no,s.sale_no,pu.purchase_no,sh.shipment_no,m.expense_no,m.reference) AS display_reference
+      FROM money_transactions m LEFT JOIN payments p ON p.id=m.payment_id LEFT JOIN sales s ON s.id=p.sale_id
+      LEFT JOIN purchases pu ON pu.id=m.purchase_id LEFT JOIN shipments sh ON sh.id=m.shipment_id
+      ORDER BY m.recorded_at DESC,m.id DESC LIMIT ?`, safeLimit);
+  }
+
+  getRecentDashboardStock(limit = 6) {
+    const safeLimit = Math.max(1, Math.min(20, Math.trunc(limit)));
+    return this.all<{ id: string; product_name: string; type: string; quantity: number; reason: string; movement_date: string; disposition: string | null }>(`
+      SELECT m.id,p.name AS product_name,m.type,m.quantity,m.reason,m.movement_date,m.disposition
+      FROM stock_movements m JOIN products p ON p.id=m.product_id
+      ORDER BY m.movement_date DESC,m.id DESC LIMIT ?`, safeLimit);
+  }
+
+  getDashboardBestSellers(days = 30) {
+    const count = Math.max(7, Math.min(90, Math.trunc(days)));
+    const today = date(new Date());
+    const start = new Date(`${today}T00:00:00Z`);
+    start.setUTCDate(start.getUTCDate() - count + 1);
+    const from = start.toISOString().slice(0, 10);
+    return this.all<{ name: string; units: number; sales: number }>(`SELECT p.name,
+      SUM(i.quantity-COALESCE((SELECT SUM(r.quantity) FROM sale_returns r WHERE r.sale_item_id=i.id),0)) AS units,
+      SUM(i.subtotal) AS sales FROM sale_items i JOIN sales s ON s.id=i.sale_id JOIN products p ON p.id=i.product_id
+      WHERE date(s.sale_date,'+2 hours') >= ? GROUP BY p.id,p.name
+      HAVING SUM(i.quantity-COALESCE((SELECT SUM(r.quantity) FROM sale_returns r WHERE r.sale_item_id=i.id),0))>0
+      ORDER BY units DESC,sales DESC,p.name LIMIT 5`, from);
+  }
+
+  getPaymentPage(input: { page: number; size: number; q: string; method?: PaymentMethod }) {
+    return transaction(this.db, () => {
+      const conditions: string[] = [];
+      const params: SqlParameter[] = [];
+      if (input.q) { conditions.push(`LOWER(p.payment_no || ' ' || COALESCE(p.provider_reference,'') || ' ' || s.sale_no) LIKE '%' || LOWER(?) || '%'`); params.push(input.q); }
+      if (input.method) { conditions.push('p.method = ?'); params.push(input.method); }
+      const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+      const total = this.one<{ total: number }>(`SELECT COUNT(*) AS total FROM payments p JOIN sales s ON s.id=p.sale_id ${where}`, ...params)!.total;
+      const pages = Math.max(1, Math.ceil(total / input.size));
+      const page = Math.min(input.page, pages);
+      const rows = this.all<Payment & { sale_no: string }>(`SELECT p.*,s.sale_no,
+        EXISTS(SELECT 1 FROM money_reversals r JOIN money_transactions m ON m.id=r.transaction_id WHERE m.payment_id=p.id) AS reversed
+        FROM payments p JOIN sales s ON s.id=p.sale_id ${where} ORDER BY p.payment_date DESC,p.id DESC LIMIT ? OFFSET ?`,
+      ...params, input.size, (page - 1) * input.size);
+      const totals = this.all<{ method: string; amount: number }>(`SELECT p.method,COALESCE(SUM(p.amount),0) AS amount FROM payments p
+        WHERE p.status='Paid' AND NOT EXISTS (SELECT 1 FROM money_reversals r JOIN money_transactions m ON m.id=r.transaction_id WHERE m.payment_id=p.id)
+        GROUP BY p.method`);
+      const totalReceived = totals.reduce((sum, row) => sum + row.amount, 0);
+      const outstanding = this.one<{ amount: number }>(`SELECT COALESCE(SUM(balance),0) AS amount FROM
+        (SELECT ${saleBalanceSql} AS balance FROM sales s) open_sales WHERE balance > 0`)!.amount;
+      const refunds = this.all<{ method: string; amount: number }>(`SELECT a.kind AS method,COALESCE(SUM(r.refund),0) AS amount
+        FROM sale_returns r JOIN accounts a ON a.id=r.refund_account WHERE r.refund>0 GROUP BY a.kind`);
+      return { rows, total, page, size: input.size, pages, totals, total_received: totalReceived, outstanding, refunds };
+    }, 'DEFERRED');
+  }
+
+  getOpenSales() {
+    return this.all<Pick<Sale, 'id' | 'sale_no' | 'customer_name'> & { balance: number }>(`SELECT s.id,s.sale_no,s.customer_name, ${saleBalanceSql} AS balance FROM sales s
+      WHERE (${saleBalanceSql}) > 0 ORDER BY s.sale_date DESC,s.id DESC`);
+  }
+
   private recordPayment(input: PaymentInput, actor: string) {
     const sale = this.one<Sale>('SELECT * FROM sales WHERE id = ?', input.sale_id);
     if (!sale) throw new BusinessError('Sale was not found.');
@@ -854,7 +934,7 @@ export class DataStore {
     const payment = { ...input, id: id(), payment_no: paymentNo, provider_reference: providerReference,
       reference_number: providerReference ?? paymentNo, payment_date: paymentDate };
     if (this.one('SELECT id FROM payments WHERE reference_number = ?', payment.reference_number)) throw new BusinessError('This payment reference already exists.');
-    if (input.status !== 'Paid' || input.method === 'Credit' || input.amount > this.saleBalance(sale.id)) {
+    if (input.status !== 'Paid' || input.amount > this.saleBalance(sale.id)) {
       throw new BusinessError('Enter a completed payment within the remaining sale balance.');
     }
     const account = this.account(input.account ?? input.method);
@@ -1536,6 +1616,10 @@ export class DataStore {
     const grossProfit = sum(sales, sale => sale.total_amount - sum(sale.items, item => item.cost)) -
       sum(todaysReturns, row => row.revenue_credit - row.cost_credit);
     const expenses = this.operatingExpenses(today);
+    const paymentsToday = this.all<{ method: string; amount: number }>(`SELECT p.method,SUM(p.amount) AS amount FROM payments p
+      WHERE p.status='Paid' AND date(p.payment_date,'+2 hours')=? AND NOT EXISTS (
+        SELECT 1 FROM money_reversals r JOIN money_transactions m ON m.id=r.transaction_id WHERE m.payment_id=p.id)
+      GROUP BY p.method`, today);
     return {
       total_products: products.length, total_stock: sum(products, product => product.quantity),
       total_sales_today: sales.length, total_revenue: sum(sales, sale => sale.total_amount) - sum(todaysReturns, row => row.revenue_credit),
@@ -1552,8 +1636,36 @@ export class DataStore {
       unresolved_shipments: this.getDiscrepancies().filter(row => !row.events.some(event => event.active && event.action === 'loss') &&
         (row.held > 0 || row.remaining > 0 || !row.events.some(event => event.active && ['cash','credit','recover','return'].includes(event.action)))).length,
       gross_profit_today: grossProfit,
+      cash_received_today: paymentsToday.find(row => row.method === 'Cash')?.amount ?? 0,
+      mobile_money_received_today: paymentsToday.find(row => row.method === 'Mobile Money')?.amount ?? 0,
+      low_stock_count: products.filter(product => product.quantity > 0 && product.quantity <= product.minimum_quantity).length,
+      out_of_stock_count: products.filter(product => product.quantity === 0).length,
       low_stock_items: products.filter(product => product.quantity <= product.minimum_quantity),
     };
+  }
+
+  getDashboardTrend(days = 14) {
+    const count = Math.max(7, Math.min(31, Math.trunc(days)));
+    const today = date(new Date());
+    const start = new Date(`${today}T00:00:00Z`);
+    start.setUTCDate(start.getUTCDate() - count + 1);
+    const from = start.toISOString().slice(0, 10);
+    const sales = this.all<{ day: string; amount: number }>(`SELECT date(s.sale_date,'+2 hours') AS day,SUM(s.total_amount) AS amount
+      FROM sales s WHERE date(s.sale_date,'+2 hours') >= ? GROUP BY date(s.sale_date,'+2 hours')`, from);
+    const returns = this.all<{ day: string; amount: number }>(`SELECT date(r.recorded_at,'+2 hours') AS day,SUM(r.revenue_credit) AS amount
+      FROM sale_returns r WHERE date(r.recorded_at,'+2 hours') >= ? GROUP BY date(r.recorded_at,'+2 hours')`, from);
+    const expenses = this.all<{ day: string; amount: number }>(`SELECT date(e.effective_at,'+2 hours') AS day,SUM(e.amount) AS amount
+      FROM operating_expense_entries e WHERE date(e.effective_at,'+2 hours') >= ? GROUP BY date(e.effective_at,'+2 hours')`, from);
+    const byDay = (rows: typeof sales) => new Map(rows.map(row => [row.day, row.amount]));
+    const salesByDay = byDay(sales);
+    const returnsByDay = byDay(returns);
+    const expensesByDay = byDay(expenses);
+    return Array.from({ length: count }, (_, index) => {
+      const day = new Date(`${from}T00:00:00Z`);
+      day.setUTCDate(day.getUTCDate() + index);
+      const key = day.toISOString().slice(0, 10);
+      return { day: key, sales: (salesByDay.get(key) ?? 0) - (returnsByDay.get(key) ?? 0), expenses: expensesByDay.get(key) ?? 0 };
+    });
   }
 
   getReports(period: { start?: string; end?: string } = {}) {
