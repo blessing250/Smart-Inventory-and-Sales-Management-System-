@@ -1,0 +1,17 @@
+version: 1
+findings:
+  - id: "ncu::575b7b1f8356"
+    skill: "ncu"
+    source: "ncu"
+    severity: "info"
+    title: "JavaScript/TypeScript dependency updates"
+    location: "(unknown)"
+    line: null
+    first_seen: "2026-12-21T10:38:26.609Z"
+    last_seen: "2026-12-21T10:38:26.609Z"
+    state: "new"
+    state_changed_at: "2026-12-21T10:38:26.609Z"
+    state_reason: ""
+    rationale: "C:\\Users\\nsh2602005272\\Desktop\\nextjs Learning\\financial-dashboard\\-app\\.github\\modernize\\.memory\\runs\\20261221103737\\javascript\\js-assessment-report.md"
+    runs:
+      - "20261221103737"

@@ -1,0 +1,83 @@
+{
+  "input_name": "JavaScript/TypeScript dependency updates",
+  "analysis_method": "npm-check-updates",
+  "status": "success",
+  "result": {
+    "finding": "11 dependency update(s) available",
+    "confidence": "high",
+    "evidence": [
+      "C:\\Users\\nsh2602005272\\Desktop\\nextjs Learning\\financial-dashboard\\-app\\.github\\modernize\\.memory\\runs\\20261221103737\\javascript\\js-assessment-report.md"
+    ],
+    "values": [
+      {
+        "category": "Updates",
+        "package": "nodemailer",
+        "current": "^10.6.1",
+        "latest": "^10.6.10"
+      },
+      {
+        "category": "Updates",
+        "package": "recharts",
+        "current": "^3.11.1",
+        "latest": "^3.11.3"
+      },
+      {
+        "category": "Updates",
+        "package": "eslint-config-next",
+        "current": "16.4.6",
+        "latest": "16.5.3"
+      },
+      {
+        "category": "Updates",
+        "package": "lucide-react",
+        "current": "^1.16.0",
+        "latest": "^1.94.0"
+      },
+      {
+        "category": "Updates",
+        "package": "next",
+        "current": "16.4.6",
+        "latest": "16.5.3"
+      },
+      {
+        "category": "Updates",
+        "package": "react",
+        "current": "19.2.4",
+        "latest": "19.3.1"
+      },
+      {
+        "category": "Updates",
+        "package": "react-dom",
+        "current": "19.2.4",
+        "latest": "19.3.1"
+      },
+      {
+        "category": "Updates",
+        "package": "@types/node",
+        "current": "^24.19.2",
+        "latest": "^26.6.12"
+      },
+      {
+        "category": "Updates",
+        "package": "eslint",
+        "current": "^9",
+        "latest": "^10"
+      },
+      {
+        "category": "Updates",
+        "package": "typescript",
+        "current": "^5",
+        "latest": "^7"
+      },
+      {
+        "category": "Updates",
+        "package": "vitest",
+        "current": "^4.1.7",
+        "latest": "^5.1.2"
+      }
+    ]
+  },
+  "execution_time_seconds": 0,
+  "timestamp": "2026-12-21T10:38:01.073Z",
+  "run_id": "20261221103737"
+}
