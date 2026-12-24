@@ -15,9 +15,20 @@ function getPostgresDatabase() {
   if (!url || !/^postgres(?:ql)?:\/\//i.test(url)) {
     throw new Error('PostgreSQL requires a valid DATABASE_URL.');
   }
+  if (process.env.NODE_ENV === 'production' && !databaseUrlVerifiesTls(url)) {
+    throw new Error('Production PostgreSQL requires DATABASE_URL with sslmode=verify-full.');
+  }
   const schema = process.env.BIZFLOW_POSTGRES_SCHEMA;
   if (!schema) throw new Error('PostgreSQL requires BIZFLOW_POSTGRES_SCHEMA.');
   return server.bizflowPostgres ??= new PostgresDatabase(url, schema);
+}
+
+export function databaseUrlVerifiesTls(url: string) {
+  try {
+    return new URL(url).searchParams.get('sslmode') === 'verify-full';
+  } catch {
+    return false;
+  }
 }
 
 export function connectBusinessDatabase() {

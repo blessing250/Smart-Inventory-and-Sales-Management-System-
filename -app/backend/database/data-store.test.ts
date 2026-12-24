@@ -51,9 +51,9 @@ test('product photos can be replaced and removed without changing the product re
   const replacement = Buffer.from([0xff, 0xd8, 0xff, 0x00]);
 
   store.saveProductImage(stock.id, 'image/png', original, owner);
-  expect(store.getProductImage(stock.id)).toEqual({ content_type: 'image/png', contents: original });
+  expect(store.getProductImage(stock.id)).toEqual({ content_type: 'image/png', contents: new Uint8Array(original) });
   store.saveProductImage(stock.id, 'image/jpeg', replacement, owner);
-  expect(store.getProductImage(stock.id)).toEqual({ content_type: 'image/jpeg', contents: replacement });
+  expect(store.getProductImage(stock.id)).toEqual({ content_type: 'image/jpeg', contents: new Uint8Array(replacement) });
   expect(store.getProductById(stock.id)?.has_image).toBe(1);
 
   expect(store.removeProductImage(stock.id, owner)).toBe(true);

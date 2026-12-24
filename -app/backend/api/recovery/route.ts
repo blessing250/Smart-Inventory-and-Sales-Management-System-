@@ -1,12 +1,15 @@
 import { after } from 'next/server';
 import { redirect } from 'next/navigation';
+import { isIP } from 'node:net';
 import { dataStore } from '@/backend/database/data-store';
 import { boundedBody } from '@/backend/http/request-body';
 import { recoveryInput } from '@/shared/validation/recovery-input';
+import { configuredSharedRecoveryRateLimiter } from '@/backend/auth/shared-recovery-rate-limit';
 import { recoveryFailureCategory, recoveryFrontendOrigin, recoveryOrigin, recoveryTransport } from '@/backend/auth/recovery-email';
 import { completePasswordReset, recoveryConfirmation, recoveryRateLimit, requestPasswordReset, verifyPasswordReset } from '@/backend/auth/password-recovery';
 
-const rateLimit = recoveryRateLimit();
+const localRateLimit = recoveryRateLimit();
+const sharedRateLimit = configuredSharedRecoveryRateLimiter();
 
 export function GET() {
   redirect('/forgot-password');
@@ -30,7 +33,23 @@ export async function POST(request: Request) {
   }
   const input = recoveryInput.safeParse(await boundedBody(request, 4096).then(body => body.json()).catch(() => null));
   if (!input.success) return Response.json({ error: input.error.issues[0]?.message ?? 'Invalid recovery request.' }, { status: 400 });
-  const retry = rateLimit(input.data.action);
+  const forwardedIp = request.headers.get('x-forwarded-for')?.trim();
+  const clientIp = forwardedIp && isIP(forwardedIp) ? forwardedIp : undefined;
+  if (process.env.NODE_ENV === 'production' && !clientIp) {
+    return unavailable();
+  }
+  let retry: number;
+  try {
+    if (process.env.NODE_ENV === 'production') {
+      if (!sharedRateLimit) throw new Error('Shared recovery limiter is not configured.');
+      retry = await sharedRateLimit(input.data.action, clientIp!,
+        input.data.action === 'request' ? input.data.email : undefined);
+    } else {
+      retry = localRateLimit(input.data.action);
+    }
+  } catch {
+    return unavailable();
+  }
   if (retry) return Response.json({ error: 'Too many attempts. Wait a minute and try again.' }, {
     status: 429, headers: { 'Retry-After': String(retry) },
   });

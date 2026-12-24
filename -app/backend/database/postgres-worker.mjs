@@ -11,46 +11,85 @@ const exactInteger = value => {
 };
 types.setTypeParser(20, exactInteger);
 types.setTypeParser(1700, exactInteger);
-const client = new Client({
+const clientOptions = {
   connectionString,
   connectionTimeoutMillis: 5000,
   statement_timeout: 10000,
   lock_timeout: 5000,
   idle_in_transaction_session_timeout: 15000,
-});
+};
+let client;
+let connectingClient;
 let connection;
 let connectionError;
-client.on('error', error => { connectionError = error; });
 
-async function connect() {
-  await client.connect();
-  await client.query(`SET search_path TO pg_catalog, "${schema}"; SET TIME ZONE 'UTC'`);
-  const { rows } = await client.query('SELECT version FROM bizflow_schema_version');
-  if (rows.length !== 1 || rows[0].version !== version) {
-    const error = new Error('PostgreSQL schema version does not match this release.');
-    error.code = 'BIZFLOW_SCHEMA';
+function discardConnection() {
+  const failed = client ?? connectingClient;
+  client = undefined;
+  connectingClient = undefined;
+  connection = undefined;
+  connectionError = undefined;
+  if (failed) void failed.end().catch(() => {});
+}
+
+async function openConnection() {
+  const nextClient = new Client(clientOptions);
+  connectingClient = nextClient;
+  nextClient.on('error', error => {
+    if (client === nextClient || connectingClient === nextClient) connectionError = error;
+  });
+  try {
+    await nextClient.connect();
+    await nextClient.query(`SET search_path TO pg_catalog, "${schema}"; SET TIME ZONE 'UTC'`);
+    const { rows } = await nextClient.query('SELECT version FROM bizflow_schema_version');
+    if (rows.length !== 1 || rows[0].version !== version) {
+      const error = new Error('PostgreSQL schema version does not match this release.');
+      error.code = 'BIZFLOW_SCHEMA';
+      throw error;
+    }
+    if (connectionError && connectingClient === nextClient) throw connectionError;
+    client = nextClient;
+    connectingClient = undefined;
+    return nextClient;
+  } catch (error) {
+    if (client === nextClient) client = undefined;
+    if (connectingClient === nextClient) connectingClient = undefined;
+    void nextClient.end().catch(() => {});
     throw error;
   }
 }
 
+function getConnection() {
+  if (connectionError) discardConnection();
+  if (!connection) {
+    let attempt;
+    attempt = openConnection().catch(error => {
+      if (connection === attempt) connection = undefined;
+      throw error;
+    });
+    connection = attempt;
+  }
+  return connection;
+}
+
 port.on('message', async ({ sql, params, signal }) => {
   try {
-    await (connection ??= connect());
+    const activeClient = await getConnection();
     if (connectionError) throw connectionError;
     if (sql === 'BEGIN' || sql === 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY') {
-      await client.query(sql);
+      await activeClient.query(sql);
       if (sql === 'BEGIN') {
         try {
-          await client.query('SELECT pg_advisory_xact_lock(hashtext($1), 0)', [schema]);
+          await activeClient.query('SELECT pg_advisory_xact_lock(hashtext($1), 0)', [schema]);
         } catch (error) {
-          await client.query('ROLLBACK').catch(() => {});
+          await activeClient.query('ROLLBACK').catch(() => {});
           throw error;
         }
       }
       port.postMessage({ rows: [] });
     } else {
       const args = params.map(value => value instanceof Uint8Array ? Buffer.from(value) : value);
-      const result = await client.query(sql, args);
+      const result = await activeClient.query(sql, args);
       const { rows } = Array.isArray(result) ? result.at(-1) : result;
       port.postMessage({ rows: rows.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'rowid')
         .map(([key, value]) => [key, typeof value === 'boolean' ? Number(value) : value]))) });
