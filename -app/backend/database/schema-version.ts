@@ -1,1 +1,1 @@
-export const BUSINESS_SCHEMA_VERSION = 27;
+export const BUSINESS_SCHEMA_VERSION = 28;

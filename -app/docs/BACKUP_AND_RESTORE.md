@@ -35,7 +35,7 @@ Restrict the backup directory ACL to the database operator, service account and 
 
 Stop BizFlow writes and create a verified pre-upgrade backup. Review the matching transaction-protected SQL file under `scripts/migrations/postgres/` and run it as the schema owner or another authorized migration administrator. Never run DDL migrations through the application's `bizflow_app` login, change the version row manually or remove business records to address a schema mismatch.
 
-After migration, verify the expected version row, new tables/indexes, and application-role permissions. Restart the application and check readiness before allowing writes. If a rollback is required, restore the pre-upgrade archive into a separate database and point the service to it only after reconciling transactions made since the backup.
+After migration, verify the expected version row, new tables/indexes, and application-role permissions. For the v27-to-v28 migration (`v27-to-v28-view-owner-permissions.sql`), also verify that `bizflow_owner` has `SELECT` on `bizflow_stage.shipment_resolutions` and `bizflow_stage.stock_movements`. These are targeted view-owner permissions; do not replace them with broad table privileges or change object ownership. Confirm that the migration was run by a role authorized to grant these permissions. Restart the application and check readiness before allowing writes. If a rollback is required, restore the pre-upgrade archive into a separate database and point the service to it only after reconciling transactions made since the backup.
 
 ## Owner recovery
 

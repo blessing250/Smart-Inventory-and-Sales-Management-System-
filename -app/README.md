@@ -31,7 +31,7 @@ Use the [PostgreSQL backup and restore runbook](docs/BACKUP_AND_RESTORE.md) for 
 
 The login page includes **Forgot password?** for the registered owner. [Account recovery setup](docs/ACCOUNT_RECOVERY.md) covers verified email, SMTP, local testing, and recovery when the registered mailbox is unavailable.
 
-Business records retain their UUIDs for internal links. The application also displays searchable Payment, Sale, Purchase, Shipment, Expense, Customer and Supplier numbers; provider transaction references remain separate. Release 27 requires the reviewed PostgreSQL migration `scripts/migrations/postgres/v26-to-v27-business-reference-numbers.sql` to be applied explicitly to each database after a verified backup. Application startup does not migrate the schema.
+Business records retain their UUIDs for internal links. The application also displays searchable Payment, Sale, Purchase, Shipment, Expense, Customer and Supplier numbers; provider transaction references remain separate. Release 28 requires the reviewed PostgreSQL migrations to be applied explicitly in order from the database current version, after a verified backup. Upgrade version 26 databases using `scripts/migrations/postgres/v26-to-v27-business-reference-numbers.sql` followed by `scripts/migrations/postgres/v27-to-v28-view-owner-permissions.sql`. Fresh installations using `scripts/migrations/postgres/baseline-v27-clean-install.sql` must also apply `scripts/migrations/postgres/v27-to-v28-view-owner-permissions.sql`. Application startup does not migrate the schema.
 
 ## Verify
 
