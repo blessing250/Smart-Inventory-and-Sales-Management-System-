@@ -1,5 +1,6 @@
 import { workerData } from 'node:worker_threads';
 import { Client, types } from 'pg';
+import { safePostgresErrorDetails } from './safe-postgres-error.mjs';
 
 const { port, connectionString, schema, version } = workerData;
 const exactInteger = value => {
@@ -95,7 +96,7 @@ port.on('message', async ({ sql, params, signal }) => {
         .map(([key, value]) => [key, typeof value === 'boolean' ? Number(value) : value]))) });
     }
   } catch (error) {
-    port.postMessage({ error: { code: error.code, position: error.position } });
+    port.postMessage({ error: safePostgresErrorDetails(error) });
   } finally {
     const completed = new Int32Array(signal);
     Atomics.store(completed, 0, 1);

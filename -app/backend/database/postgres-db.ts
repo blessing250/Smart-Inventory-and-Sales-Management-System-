@@ -4,7 +4,7 @@ import { BUSINESS_SCHEMA_VERSION } from './schema-version';
 
 export type SqlParameter = null | string | number | bigint | boolean | Uint8Array | Date;
 
-type QueryReply = { rows: Record<string, unknown>[] } | { error: { code?: string; position?: string } };
+type QueryReply = { rows: Record<string, unknown>[] } | { error: { code?: string; position?: string; category: string } };
 
 export function postgresQuery(sql: string) {
   let index = 0;
@@ -53,7 +53,11 @@ export class PostgresDatabase {
     const reply = receiveMessageOnPort(this.port)?.message as QueryReply | undefined;
     if (!reply) throw new Error('PostgreSQL response unavailable.');
     if ('error' in reply) {
-      throw Object.assign(new Error('PostgreSQL database request failed.'), reply.error);
+      throw Object.assign(new Error('PostgreSQL database request failed.'), {
+        code: reply.error.code,
+        position: reply.error.position,
+        diagnosticCategory: reply.error.category,
+      });
     }
     return reply.rows;
   }

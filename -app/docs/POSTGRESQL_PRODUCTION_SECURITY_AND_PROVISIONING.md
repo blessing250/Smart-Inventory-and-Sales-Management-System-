@@ -1,0 +1,108 @@
+# PostgreSQL Production Security and Provisioning
+
+## Classification
+
+**READY WITH FIXES for a fresh, empty production database only; NOT READY for overall production cutover or any existing-database upgrade.** The clean-install baseline is guarded, was exercised on disposable PostgreSQL 18, and now has a separate no-login owner plus narrower runtime grants. Fresh provisioning still depends on selecting a provider that fits the connection-session requirements, configuring and verifying TLS, reviewing provider limits/costs, and rehearsing backups. The unresolved v1–23/v24 history remains a separate blocker for existing databases. Never run the baseline against an existing schema.
+
+## 1. Role and permission audit
+
+The baseline expects pre-provisioned `bizflow_owner` (NOLOGIN), `bizflow_migrator_v27` (LOGIN, NOINHERIT, member of owner with `ADMIN FALSE`, `INHERIT FALSE`, and `SET TRUE`), and `bizflow_app` (LOGIN, no owner membership). Preserve Neon’s existing administrative role, `bizflow_migrator`; it may continue to own the database and is not the restricted migration login. The baseline starts with `SET ROLE bizflow_owner`, so the schema, tables, identity sequences, views, and functions are owned by the protected owner role. `bizflow_owner` needs database `CREATE` to create `bizflow_stage`; it does not need to own the database. Baseline execution fails if the target schema already exists.
+
+Runtime SQL review of `backend/database/data-store.ts`, `history-queries.ts`, `sale-balance-sql.ts`, and auth code found:
+
+- `SELECT` across BizFlow tables and views, including the read-only `bizflow_schema_version` marker.
+- `INSERT` for owner, audit, catalog, inventory, purchases, sales, payments, orders, shipments, receipts, reconciliation, expense, and return records. Business settings are provisioned by the owner and updated by the app. The baseline grant list is explicit by table.
+- `UPDATE` on only the tables the application updates; `INSERT ... ON CONFLICT DO UPDATE` paths have both `INSERT` and `UPDATE` on the relevant table.
+- `DELETE` only on `password_resets` and `product_images` in runtime code.
+- `USAGE` on four identity sequences: `shipment_receiving_events_rowid_seq`, `shipment_resolutions_rowid_seq`, `stock_counts_rowid_seq`, and `stock_movements_rowid_seq`. They are used implicitly by identity-column inserts; there are no direct `nextval`, `currval`, or `setval` calls.
+- Function execution for the three BizFlow helpers, including `next_business_reference`. That function is `SECURITY DEFINER` and needs to update its private counter table. The owner role owns it, `PUBLIC` execution is revoked, and execution is granted to the runtime role.
+- Schema `USAGE`; no runtime `CREATE` privilege, temporary tables, `TRUNCATE`, role creation, database creation, or direct version-marker writes are required.
+
+The old blanket `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES` and all-sequence grant were removed. The marker is selectable but not insertable, updateable, or deletable by the runtime role. Default privileges grant only table `SELECT`, sequence `USAGE`, and revoke default `PUBLIC` function execution; future migrations must add only the specific DML they need. The schema and its objects have no `PUBLIC` grants. Database-level `CONNECT` and `TEMP` are managed separately during provisioning.
+
+### Recommended roles
+
+| Role | Login | Purpose and rights |
+|---|---:|---|
+| Existing Neon `bizflow_migrator` | Yes | Preserve as the Neon administrative/database-owner role. It is not the restricted migration login and must not be used by the app. |
+| `bizflow_owner` | No | Owns `bizflow_stage` and its objects, including the reference-number security-definer function. It needs database `CREATE` for schema creation, but need not own the database itself. Credentials are not used by the app. |
+| `bizflow_migrator_v27` | Yes | Restricted operator identity with `NOINHERIT` and explicit owner membership options `ADMIN FALSE, INHERIT FALSE, SET TRUE`. Used only for reviewed DDL. Keep its credential outside Vercel. |
+| `bizflow_app` | Yes | Runtime connection only. Schema USAGE, table SELECT, explicit table INSERT/UPDATE/DELETE, the four required sequence USAGE rights, and execute on BizFlow helper functions. No DDL, schema CREATE, temporary tables, or version-marker writes. |
+| Optional `bizflow_backup` | Yes or provider-managed | Separate read-only logical backup identity with schema USAGE, SELECT on needed tables, and sequence SELECT if the dump requires it. Keep backup credentials out of the runtime environment. Test the exact managed-provider backup role requirements. |
+
+Do not grant `bizflow_app` membership in owner or migration/admin roles, `CREATEDB`, `CREATEROLE`, `BYPASSRLS`, superuser, or ownership. Provision secrets using the provider’s password or IAM flow; do not put migration credentials in Vercel or place passwords in this document or Git. Vercel receives only the runtime `bizflow_app` credential as `DATABASE_URL`.
+
+## 2. Schema ownership and security
+
+- **Schema/tables/sequences/functions:** the new baseline uses `SET ROLE bizflow_owner`; the tested clean install reported `bizflow_owner` as owner for each inspected object class. The 4 identity sequences were also verified as owner-controlled.
+- **Default privileges:** table SELECT and sequence USAGE are set for future objects created as `bizflow_owner`; future migration files still need specific write grants. Default function execution is revoked from `PUBLIC`.
+- **PUBLIC:** schema/table/sequence privileges are revoked and all BizFlow function execution is revoked from `PUBLIC`. New schemas already default to no `PUBLIC` schema privileges; the explicit revoke makes the policy visible in the baseline.
+- **Search path:** `postgres-worker.mjs` sets `search_path` to `pg_catalog` then the validated configured BizFlow schema. The application role has no CREATE permission there, reducing object-shadowing risk. The security-definer reference function fixes its search path to `pg_catalog,bizflow_stage` and is owned by the protected role.
+- **Database defaults:** during fresh database setup, revoke `CONNECT` and `TEMPORARY` from `PUBLIC`, then grant CONNECT only to approved identities that need it: the existing Neon administrative role, `bizflow_migrator_v27`, and `bizflow_app`. Revoke CREATE on `public` from PUBLIC. Grant database `CREATE` to `bizflow_owner` for schema creation. Keep the application away from owner and administrative roles.
+
+## 3. Vercel and `pg` connection assessment
+
+`PostgresDatabase` caches one instance on `globalThis`; that instance creates one worker and one `pg.Client`. It is not a `pg.Pool`, so `max` is effectively one database connection per warm function instance, not one connection for the whole Vercel project. Warm instances keep their connection; there is no client idle timeout or normal-request `client.end()`. The current timeouts are 5 seconds for connect, 10 seconds for statements, 5 seconds for locks, and 15 seconds idle inside a transaction. Transactions use one client and explicitly `BEGIN`/`COMMIT`/`ROLLBACK`; a schema-wide advisory transaction lock serializes writes.
+
+This avoids opening multiple clients in one warm instance, but Vercel can create many instances, so direct database sessions can still grow with active/warm instances. There is no configured project-wide connection cap in this repository. A failed initial `connect()` promise is cached for that warm instance, so that instance will not retry the connection; later instances may recover, but the existing one can keep returning failures. The client error handler records connection failure for subsequent worker requests. No pooled-client checkout/release leak exists because the code has one persistent client, but its idle session can remain until the serverless instance is retired.
+
+TLS is not forced by `postgres-worker.mjs`; it passes `DATABASE_URL` to `pg.Client` without a separate `ssl` option. A non-connecting parse check using the installed `pg` 8.23.1 showed the URL parameter `sslmode=verify-full` enables TLS. The installed connection-string parser also emitted a warning that `require`, `prefer`, and `verify-ca` currently alias `verify-full`, and that a future pg 9 change will follow standard libpq semantics for those modes. Use explicit `sslmode=verify-full` to avoid version-dependent ambiguity, with a provider-supported trusted CA/hostname path. Confirm `pg_stat_ssl.ssl` for a connection and run a negative verification test in staging. Do not put CA paths in a URL unless the Vercel deployment actually has that file.
+
+The local Next production build's route trace manifests included `backend/database/postgres-worker.mjs` for database-backed API functions. This confirms local Next output tracing, not a deployed Vercel worker/runtime test.
+
+**Pooling fit:** the worker runs `SET search_path` and `SET TIME ZONE` once per session and later executes work outside and inside explicit transactions. That session state requires a direct persistent connection or a session-mode pooler. A transaction-mode pooler may hand a later statement a different backend and discard the `SET` state. Although transaction advisory locks stay transaction-scoped, that does not fix the session settings. Do not point this release at a transaction-mode endpoint without changing the database layer and proving every operation under that mode.
+
+For the existing implementation, use either a provider session-mode pooler or direct endpoint with strict function-region and connection-capacity limits. Session poolers preserve state but do not guarantee backend multiplexing like transaction pooling; model one session per warm function instance. Place Vercel functions in the database’s region, enforce a provider connection budget and alerts, and test cold-start bursts and idle instances. Vercel documents region selection and Marketplace integrations; its default function region may not be close to the database ([Vercel Postgres](https://vercel.com/docs/postgres), [Marketplace storage](https://vercel.com/docs/marketplace-storage), [Function regions](https://vercel.com/docs/functions/configuring-functions/region)).
+
+Do not switch to `pg.Pool` merely because it exists. The synchronous worker API and session assumptions need a deliberate lifecycle change to use a client pool safely. If a transaction-mode provider is selected, either refactor session configuration to transaction-local settings and verify worker transactions, or select a session/direct endpoint. No connection-layer changes were made in this phase.
+
+## 4. Provider comparison checklist
+
+Vercel currently presents Neon, Prisma Postgres, Supabase, and AWS Aurora PostgreSQL integrations in Marketplace. Do not choose by integration convenience alone ([Vercel Postgres](https://vercel.com/docs/postgres)). Verify all items against the exact plan, region, and endpoint before purchase:
+
+| Provider path | Version fit | Pooling fit for current worker | Backups / access / cost questions |
+|---|---|---|---|
+| **Neon** | Official docs list PostgreSQL 18 and make it the default for new projects. | The pooled endpoint uses PgBouncer transaction mode; the worker’s session `SET` state makes this endpoint incompatible as-is. Direct endpoint works with session semantics but needs a Vercel instance/connection budget. | TLS is required; verify hostname/certificate. Check plan history/PITR and scheduled-backup terms, IP/private networking plan, region, scale-to-zero wake behavior, compute/storage/egress and recovery-history costs. ([versions](https://neon.com/docs/postgresql/postgres-version-support), [pooling](https://neon.com/docs/connect/connection-pooling), [security](https://neon.com/docs/security/security-overview), [plans](https://neon.com/docs/introduction/plans)) |
+| **Supabase** | The reviewed docs did not establish that every new-project region/plan offers PostgreSQL 18. Confirm the exact project version before using the v27 export. | Shared pooler offers session and transaction modes. Session mode is the relevant candidate; transaction mode loses session state. Confirm session-pooler client limits under Vercel scale-out. | TLS and IPv4 route are available through the session pooler. Verify daily-backup retention and whether PITR add-on meets RPO/RTO; assess project region, compute/connection limits and PITR cost. ([connection modes](https://supabase.com/docs/guides/database/connecting-to-postgres), [pooling limits](https://supabase.com/docs/guides/database/connecting-to-postgres/pooling-and-limits), [backups](https://supabase.com/docs/guides/platform/backups)) |
+| **AWS RDS / Aurora PostgreSQL** | AWS RDS documentation includes PostgreSQL 18 releases; confirm the chosen Aurora/RDS engine minor version and region. | Direct endpoint preserves sessions but has one backend connection per warm app instance. Evaluate a session-compatible proxy path; test RDS Proxy pinning/session behavior with this worker rather than assuming transaction multiplexing. | RDS supports SSL/TLS, automated backups and PITR. Review VPC/outbound connectivity from Vercel, security groups, connection limits, storage/IOPS, backup retention, region, proxy cost, compute, storage and data transfer. ([RDS PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_PostgreSQL.html), [SSL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.SSL.html), [RDS guide](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PIT.html)) |
+| **Prisma Postgres** | Current Prisma docs describe managed PostgreSQL 17, not 18. This does not match the tested v18 baseline without an explicit provider version change and revalidation. | PgBouncer pooling is transaction mode; current worker session state is incompatible as-is. The provider’s HTTP serverless driver is not a drop-in replacement for this worker/client API. | Confirm backups/PITR plan window, database and pool limits, regions, limits at usage caps, and operation/storage pricing before reconsidering. ([Prisma Postgres](https://www.prisma.io/docs/postgres), [PITR](https://www.prisma.io/postgres/point-in-time-recovery)) |
+
+The comparison is a technical shortlist, not a purchase recommendation. No account, resource, or paid service was created.
+
+## 5. Backup and recovery plan
+
+1. Set the provider’s automated backup schedule and retention before accepting business writes. Define owner-approved recovery point and recovery time objectives (RPO/RTO); enable PITR when daily snapshots cannot meet them.
+2. After baseline and initial owner setup, take a custom-format `pg_dump` of `bizflow_stage`, protect it with restrictive ACLs and encryption, and store an off-provider copy. Keep keys separate from archives. Export role definitions separately without exposing password material; provider snapshots may not restore custom-role passwords.
+3. Verify the logical archive with `pg_restore --list`, record its hash and metadata, and restore it into a new isolated database. Never test on the live database. Verify schema version, objects, role grants, representative business totals, receipt/image digests, and application readiness.
+4. Before any approved migration, pause writes, take a provider snapshot/PITR checkpoint and a verified logical backup, then rehearse on a restored disposable copy. Existing-database upgrades remain blocked until a genuine version-24 state and history are verified.
+5. For PITR recovery, choose a point and restore into a separate new database first. Validate owner and roles, schema version, integrity and business totals. Cut over only after explicit approval and a write-free reconciliation window; retain the original database and archive.
+6. After restore, compare row counts and integrity totals for sales, payments by method, refunds, receivables, account balances, purchase liabilities, stock quantities/valuation, expenses, and stored product/receipt content. Recheck audit history and sign-in, then record operator, source recovery point, destination, checks and cutover time.
+
+## 6. Fresh database provisioning (new empty database only)
+
+1. Select a managed PostgreSQL 18 region and a Vercel function region close to it. Confirm the provider supports the baseline’s PostgreSQL 18 DDL, ICU collation, direct/session connection mode, required TLS verification, and backups.
+2. Preserve the existing Neon administrative role `bizflow_migrator` and allow the database itself to remain owned by that role. Provision `bizflow_owner NOLOGIN`, `bizflow_migrator_v27 LOGIN NOINHERIT`, and `bizflow_app LOGIN NOINHERIT` through secure provider/database administration. Grant database `CREATE` to `bizflow_owner`. Grant `bizflow_owner` to `bizflow_migrator_v27` with `ADMIN FALSE, INHERIT FALSE, SET TRUE`; do not grant owner membership to the app role.
+3. Revoke database `CONNECT` and `TEMPORARY` from `PUBLIC`, grant CONNECT to the approved administrative, migration, and app logins, and revoke CREATE on `public` from PUBLIC. Set provider network access, allowlists/private route and TLS enforcement. Keep migration credentials outside Vercel; Vercel receives only the runtime app credential.
+4. Review the exact baseline file from this release. From a migration connection as `bizflow_migrator_v27`, execute it with `psql -X -v ON_ERROR_STOP=1`; supply the password interactively, not in the command or a project file. The script itself executes `SET ROLE bizflow_owner`. It will stop if `bizflow_stage` already exists. Do not edit the version marker by hand.
+5. Verify `SELECT version FROM bizflow_stage.bizflow_schema_version` returns one row, `27`; verify expected tables, indexes, constraints, functions, owners, and role ACLs. Confirm `PUBLIC` cannot use the schema or execute custom functions, and `bizflow_app` cannot create objects or change the marker.
+6. From the app role, test an SSL connection, read the version marker, call a rolled-back reference-number function, and execute representative permitted reads/writes in a disposable staging database. Confirm encrypted transport and certificate verification. Configure production Vercel `DATABASE_URL` to the chosen direct/session endpoint, `BIZFLOW_POSTGRES_SCHEMA=bizflow_stage`, and environment-specific auth secrets through the provider/Vercel secret manager.
+7. Configure backups/PITR, take and restore-test the initial backup, then deploy the app with its normal owner-provisioning flow and verify `/api/health/ready`, sign-in and a reviewed write/read smoke test. Keep writes disabled until checks pass.
+
+This clean-install procedure is not an upgrade procedure. For an existing database, first perform a read-only version/catalog/history inventory and verified backup. Version 27 means validate and leave it alone. Version 24 may use only the three reviewed forward migrations after an authoritative v24 baseline and disposable rehearsal are available. Missing, duplicate or uncertain history requires a DBA-approved plan; never run the baseline or silently mark a migration complete.
+
+## 7. Tests performed
+
+- Static SQL review mapped DML, helper-function use and identity sequences to runtime code; no runtime temp-table or direct sequence call requirement was found.
+- Historical test result: on an isolated PostgreSQL 18 database, the updated baseline ran using a login named `bizflow_migrator` followed by `SET ROLE bizflow_owner`. That was the test migration login for that run. Production preserves Neon’s existing administrative `bizflow_migrator` and uses the separate restricted `bizflow_migrator_v27` login. Catalog queries confirmed schema/table/function/sequence ownership, function PUBLIC revocation, app privilege boundaries, version-marker read-only access, and no app schema CREATE/TEMP.
+- Connected as `bizflow_app` and ran a transaction that called `next_business_reference`, inserted a synthetic user and audit row, updated the user and exercised allowed deletes; `ROLLBACK` succeeded. No production credentials/data were used.
+- `pnpm test`: 9 files / 72 tests passed on the disposable v27 database. The existing fixture needs `TRUNCATE ... RESTART IDENTITY`, which requires ownership of identity sequences. A dedicated test runner therefore received extra owner membership and fixture-only TRUNCATE/insert/delete privileges inside this disposable environment. This is not part of the production app role. An initial run with only runtime-role grants failed at that fixture reset step; it did not indicate an application-query permission failure.
+- No provider connection, real TLS certificate validation, Vercel burst/load test, backup/PITR restore, production access, or existing v24 upgrade was performed.
+
+## 8. Outstanding blockers
+
+1. Existing database migration history before v24 remains unavailable; no existing database upgrade is authorized or verified.
+2. Provider selection is open. The present `pg.Client` session behavior excludes transaction-only pool endpoints without a database-layer refactor.
+3. The runtime worker does not force SSL, has no provider-specific connection cap, and caches a failed first connection for the lifetime of that warm instance. Confirm a verified TLS URL and provider session/direct capacity; consider retry/lifecycle improvements before production.
+4. Rehearse provider backup restore, PITR and Vercel cold-start/connection bursts in a non-production environment.
+5. Review the baseline’s broad SELECT access and explicit write table list during release security review; application routes currently share one runtime DB identity, so database grants do not isolate individual API modules.
+
