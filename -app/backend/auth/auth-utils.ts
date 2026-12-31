@@ -7,14 +7,14 @@ import { databaseUpgradeMessage } from '../database/business-db';
 import { productionAuthOrigin } from './server-config';
 import { boundedBody } from '../http/request-body';
 
-async function owner() {
+async function activeAccount() {
   const session = await getServerSession(authOptions);
   const id = (session?.user as { id?: string } | undefined)?.id;
   const user = id ? dataStore.getUserById(id) : undefined;
-  return user?.role === 'admin' ? user : undefined;
+  return user?.status === 'active' && (user.role === 'admin' || user.role === 'employee') ? user : undefined;
 }
 
-export function ownerRoute<Context>(handler: (request: NextRequest, actor: string, context: Context) => unknown) {
+function roleRoute<Context>(roles: ReadonlySet<string>, handler: (request: NextRequest, actor: string, context: Context) => unknown) {
   return async (request: NextRequest, context: Context) => {
     try {
       const expectedOrigin = productionAuthOrigin() ?? request.nextUrl.origin;
@@ -23,8 +23,8 @@ export function ownerRoute<Context>(handler: (request: NextRequest, actor: strin
           ((origin && origin !== expectedOrigin) || request.headers.get('sec-fetch-site') === 'cross-site')) {
         return NextResponse.json({ error: 'This request must come from BizFlow.' }, { status: 403 });
       }
-      const user = await owner();
-      if (!user) return NextResponse.json({ error: 'Owner access is required.' }, { status: 403 });
+      const user = await activeAccount();
+      if (!user || !roles.has(user.role)) return NextResponse.json({ error: 'Active BizFlow account access is required.' }, { status: 403 });
       const result = await handler(request, user.id, context);
       return result instanceof Response ? result : NextResponse.json(result);
     } catch (error) {
@@ -45,6 +45,14 @@ export function ownerRoute<Context>(handler: (request: NextRequest, actor: strin
       return NextResponse.json({ error: 'BizFlow could not complete the request. Check the transaction history before retrying.' }, { status: 500 });
     }
   };
+}
+
+export function businessRoute<Context>(handler: (request: NextRequest, actor: string, context: Context) => unknown) {
+  return roleRoute(new Set(['admin', 'employee']), handler);
+}
+
+export function ownerRoute<Context>(handler: (request: NextRequest, actor: string, context: Context) => unknown) {
+  return roleRoute(new Set(['admin']), handler);
 }
 
 export async function parse<T>(request: NextRequest, schema: z.ZodType<T>) {

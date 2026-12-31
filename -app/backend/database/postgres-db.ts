@@ -6,6 +6,14 @@ export type SqlParameter = null | string | number | bigint | boolean | Uint8Arra
 
 type QueryReply = { rows: Record<string, unknown>[] } | { error: { code?: string; position?: string; category: string } };
 
+export function postgresErrorFromWorkerPayload(error: { code?: string; position?: string; category: string }) {
+  return Object.assign(new Error('PostgreSQL database request failed.'), {
+    code: error.code,
+    position: error.position,
+    diagnosticCategory: error.category,
+  });
+}
+
 export function postgresQuery(sql: string) {
   let index = 0;
   return sql.replace(/date\(([a-z_.]+),\s*'\+2 hours'\)/gi,
@@ -53,11 +61,7 @@ export class PostgresDatabase {
     const reply = receiveMessageOnPort(this.port)?.message as QueryReply | undefined;
     if (!reply) throw new Error('PostgreSQL response unavailable.');
     if ('error' in reply) {
-      throw Object.assign(new Error('PostgreSQL database request failed.'), {
-        code: reply.error.code,
-        position: reply.error.position,
-        diagnosticCategory: reply.error.category,
-      });
+      throw postgresErrorFromWorkerPayload(reply.error);
     }
     return reply.rows;
   }

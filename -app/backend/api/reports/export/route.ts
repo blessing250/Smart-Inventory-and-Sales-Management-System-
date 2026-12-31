@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { businessPdf } from '@/backend/reports/business-pdf';
 import * as XLSX from 'xlsx';
 import { dataStore } from '@/backend/database/data-store';
-import { ownerRoute } from '@/backend/auth/auth-utils';
+import { businessRoute } from '@/backend/auth/auth-utils';
 import { formatRwf } from '@/shared/finance/currency';
 import { reportPeriod } from '@/backend/reports/report-period';
 import { operationalReport } from '@/backend/reports/operational-report';
@@ -51,7 +51,7 @@ function operationalExport(report: OperationalReport, name: string, format: stri
   });
 }
 
-export const GET = ownerRoute(request => {
+export const GET = businessRoute(request => {
   const query = request.nextUrl.searchParams;
   const format = exportFormat.parse(query.get('format') ?? 'excel');
   const name = query.get('report');

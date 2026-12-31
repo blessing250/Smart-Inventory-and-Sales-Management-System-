@@ -130,12 +130,11 @@ export default function LoginPage() {
 
           {/* Footer */}
           <div className="mt-6 text-center">
-            <p className="text-gray-600 dark:text-gray-400">
-              Don&apos;t have an account?{' '}
-              <Link href="/" className="text-blue-600 dark:text-blue-400 hover:underline font-medium">
-                Go back home
-              </Link>
-            </p>
+            <p className="text-gray-600 dark:text-gray-400">Need an account?</p>
+            <div className="mt-2 flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm font-medium">
+              <Link href="/register/employee" className="text-emerald-800 underline dark:text-emerald-300">Register as an employee</Link>
+              <Link href="/register/owner" className="text-emerald-800 underline dark:text-emerald-300">Set up the first owner</Link>
+            </div>
           </div>
         </div>
       </div>

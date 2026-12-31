@@ -62,8 +62,12 @@ export default function DashboardLayout({
     );
   }
 
-  if (status === 'unauthenticated' || userRole !== 'admin') {
+  if (status === 'unauthenticated' || !['admin', 'employee'].includes(userRole ?? '')) {
     redirect('/login');
+  }
+  if (userRole === 'employee' && (pathname.startsWith('/dashboard/settings') ||
+      pathname.startsWith('/dashboard/employees') || pathname.startsWith('/dashboard/history'))) {
+    redirect('/dashboard');
   }
 
   const navGroups = [
@@ -91,9 +95,14 @@ export default function DashboardLayout({
       { name: 'Reports', href: '/dashboard/reports', icon: FileBarChart },
       { name: 'History', href: '/dashboard/history', icon: ClipboardList },
       { name: 'Settings', href: '/dashboard/settings', icon: Settings },
+      { name: 'Employees', href: '/dashboard/employees', icon: Users },
     ] },
   ];
-  const navItems = navGroups.flatMap(group => group.items);
+  const visibleNavGroups = navGroups.map(group => ({
+    ...group,
+    items: group.items.filter(item => userRole === 'admin' || !['Settings', 'Employees', 'History'].includes(item.name)),
+  })).filter(group => group.items.length > 0);
+  const navItems = visibleNavGroups.flatMap(group => group.items);
   const currentPage = navItems
     .filter(item => item.href === pathname || (item.href !== '/dashboard' && pathname.startsWith(item.href + '/')))
     .sort((left, right) => right.href.length - left.href.length)[0];
@@ -142,7 +151,7 @@ export default function DashboardLayout({
 
         {/* Navigation */}
         <nav aria-label="Workspace" className="space-y-5">
-          {navGroups.map(group => <div key={group.title} className="space-y-1">
+          {visibleNavGroups.map(group => <div key={group.title} className="space-y-1">
           <p className="px-3 pb-1 text-[0.68rem] font-semibold uppercase tracking-[0.12em] text-emerald-200/75">{group.title}</p>
           {group.items.map((item) => {
             const Icon = item.icon;
@@ -193,7 +202,9 @@ export default function DashboardLayout({
           </nav>
           <div className="flex items-center gap-4">
             <Link className="rounded-lg bg-emerald-800 px-3 py-2 font-semibold text-white hover:bg-emerald-900 dark:bg-emerald-300 dark:text-gray-950 dark:hover:bg-emerald-200" href="/dashboard/sales">New sale</Link>
-            <Link className="hidden text-gray-600 hover:underline sm:block dark:text-gray-300" href="/dashboard/settings">{session?.user?.name}</Link>
+            {userRole === 'admin'
+              ? <Link className="hidden text-gray-600 hover:underline sm:block dark:text-gray-300" href="/dashboard/settings">{session?.user?.name}</Link>
+              : <span className="hidden text-gray-600 sm:block dark:text-gray-300">{session?.user?.name}</span>}
           </div>
         </header>
         <div id="workspace-content" tabIndex={-1}>{children}</div>

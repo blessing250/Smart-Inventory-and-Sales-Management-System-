@@ -1,10 +1,10 @@
 import { dataStore } from '@/backend/database/data-store';
-import { ownerRoute } from '@/backend/auth/auth-utils';
+import { businessRoute } from '@/backend/auth/auth-utils';
 import { reportPeriod } from '@/backend/reports/report-period';
 import { operationalReport } from '@/backend/reports/operational-report';
 import { z } from 'zod';
 
-export const GET = ownerRoute(request => {
+export const GET = businessRoute(request => {
   const query = request.nextUrl.searchParams;
   if (!query.has('report')) return dataStore.getReports(reportPeriod(query));
   const report = operationalReport(dataStore, query);

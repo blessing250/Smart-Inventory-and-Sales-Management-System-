@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ownerRoute, parse } from '@/backend/auth/auth-utils';
+import { businessRoute, parse } from '@/backend/auth/auth-utils';
 import { dataStore } from '@/backend/database/data-store';
 import { money } from '@/shared/validation/business-input';
 
@@ -16,19 +16,19 @@ const entry = z.discriminatedUnion('kind', [
   common.extend({ kind: z.literal('supplier_payment'), purchase: z.string().min(1), payable_minor: money.min(1).optional() }),
   common.extend({ kind: z.literal('shipment_payment'), shipment: z.string().min(1) }),
 ]);
-export const GET = ownerRoute(request => {
+export const GET = businessRoute(request => {
   const view = request.nextUrl.searchParams.get('view');
   if (view === 'accounts') return dataStore.getAccounts();
   if (view === 'balances') return { accounts: dataStore.getAccountBalances() };
   return dataStore.getFinance();
 });
-export const POST = ownerRoute(async (request, actor) => {
+export const POST = businessRoute(async (request, actor) => {
   const input = await parse(request, entry);
   if (input.kind === 'account') return dataStore.createAccount(input.name, input.type, actor, input.currency);
   if (input.kind === 'account_status') return dataStore.setAccountActive(input.account, input.active, actor);
   return dataStore.recordFinance(input, actor);
 });
-export const PUT = ownerRoute(async (request, actor) => {
+export const PUT = businessRoute(async (request, actor) => {
   const input = await parse(request, z.object({ id: z.string().min(1), reason: z.string().trim().min(1).max(500) }));
   return dataStore.reverseFinance(input.id, input.reason, actor);
 });

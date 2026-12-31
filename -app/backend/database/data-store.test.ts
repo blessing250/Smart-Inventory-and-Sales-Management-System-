@@ -12,7 +12,7 @@ import { allocateCost } from '../../shared/finance/costing';
 import { DataStore } from './data-store';
 import { product as productInput, productCostCorrection } from '../../shared/validation/business-input';
 import { completePasswordReset, requestPasswordReset } from '../auth/password-recovery';
-import { ownerSessionStamp, validOwnerSession } from '../auth/owner-session';
+import { accountSessionStamp, ownerSessionStamp, validAccountSession, validOwnerSession } from '../auth/owner-session';
 import { businessDate } from '../../shared/business-date';
 
 let db: PostgresDatabase;
@@ -36,6 +36,60 @@ test('the installed PostgreSQL schema has the required release version and cost 
   expect(db.prepare('SELECT version FROM bizflow_schema_version').get()).toEqual({ version: BUSINESS_SCHEMA_VERSION });
   expect(db.prepare("SELECT to_regclass('bizflow_stage.product_cost_corrections') AS table_name").get())
     .toMatchObject({ table_name: 'product_cost_corrections' });
+});
+
+test('existing owner stays active and another owner registration is rejected', () => {
+  const existing = store.getUserById(owner)!;
+  expect(existing).toMatchObject({ role: 'admin', status: 'active', approved_by: null, approved_at: null });
+  expect(() => store.registerFirstOwner('Second Owner', 'second@example.test', 'second-owner-password-12'))
+    .toThrow('Owner registration is no longer available.');
+  expect(store.getUserByEmail('second@example.test')).toBeUndefined();
+});
+
+test('employee registration stays pending until an administrator approves it', () => {
+  const password = 'employee-registration-password-12';
+  const account = store.registerEmployee('Employee One', 'Employee.One@example.test', password);
+  let employee = store.getUserById(account.id)!;
+  expect(employee).toMatchObject({ role: 'employee', status: 'pending', email: 'employee.one@example.test' });
+  expect(employee.password_hash).not.toBe(password);
+  expect(validAccountSession(employee, 'employee', accountSessionStamp(employee))).toBe(false);
+  expect(() => store.approveEmployee(owner, owner)).toThrow('This employee account can no longer be changed in that way.');
+
+  store.approveEmployee(employee.id, owner);
+  employee = store.getUserById(employee.id)!;
+  const approvedStamp = accountSessionStamp(employee);
+  expect(employee).toMatchObject({ status: 'active', approved_by: owner, status_changed_by: owner });
+  expect(validAccountSession(employee, 'employee', approvedStamp)).toBe(true);
+
+  store.deactivateEmployee(employee.id, owner);
+  employee = store.getUserById(employee.id)!;
+  expect(validAccountSession(employee, 'employee', approvedStamp)).toBe(false);
+  expect(employee.status).toBe('deactivated');
+
+  store.reactivateEmployee(employee.id, owner);
+  employee = store.getUserById(employee.id)!;
+  expect(employee.status).toBe('active');
+  expect(validAccountSession(employee, 'employee', approvedStamp)).toBe(false);
+  expect(db.prepare(`SELECT action FROM audit_log WHERE entity_id=?`).all(employee.id)
+    .map(row => row.action).sort()).toEqual([
+    'employee.approved', 'employee.deactivated', 'employee.reactivated', 'employee.registered',
+  ]);
+});
+
+test('rejected employees stay unable to access the workspace and registration email is case-insensitively unique', () => {
+  const employee = store.registerEmployee('Rejected Employee', 'duplicate@example.test', 'employee-password-123');
+  store.rejectEmployee(employee.id, owner);
+  expect(store.getUserById(employee.id)?.status).toBe('rejected');
+  expect(() => store.registerEmployee('Duplicate Employee', 'DUPLICATE@example.test', 'employee-password-123'))
+    .toThrow();
+});
+
+test('registration rate limits are database-backed and reset after their time window', () => {
+  const key = 'a'.repeat(64);
+  expect(store.consumeRegistrationRateLimit(key, 2, 60_000, 1_000_000)).toBe(0);
+  expect(store.consumeRegistrationRateLimit(key, 2, 60_000, 1_001_000)).toBe(0);
+  expect(store.consumeRegistrationRateLimit(key, 2, 60_000, 1_002_000)).toBe(58);
+  expect(store.consumeRegistrationRateLimit(key, 2, 60_000, 1_060_000)).toBe(0);
 });
 
 test('the product request accepts zero opening stock and a zero reorder threshold', () => {

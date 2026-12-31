@@ -18,20 +18,17 @@ Install Node.js 24 and pnpm. From this directory, run `pnpm install --frozen-loc
 ```dotenv
 NEXTAUTH_URL=http://localhost:3000
 NEXTAUTH_SECRET=<generated random secret>
-BIZFLOW_OWNER_EMAIL=<owner email>
-BIZFLOW_OWNER_NAME=<owner name>
-BIZFLOW_OWNER_PASSWORD=<initial password, at least 12 characters and at most 72 bytes>
 DATABASE_URL=<private PostgreSQL connection string>
 BIZFLOW_POSTGRES_SCHEMA=<BizFlow PostgreSQL schema>
 ```
 
-Restore or provision a PostgreSQL schema at the release's required version before starting the application. Run `pnpm dev` and sign in with the configured owner credentials. The first successful sign-in creates the owner in the existing schema. Remove the initial password from the environment afterward and restart the application.
+Restore or provision a PostgreSQL schema at the release's required version before starting the application. Run `pnpm dev`, then use **Set up the first owner** from the sign-in page while no administrator account exists. The initial owner is created once through a transaction; employee accounts can register separately and require owner approval.
 
 Use the [PostgreSQL backup and restore runbook](docs/BACKUP_AND_RESTORE.md) for protected backups, restores and schema upgrades. The application does not create or upgrade schemas automatically.
 
 The login page includes **Forgot password?** for the registered owner. [Account recovery setup](docs/ACCOUNT_RECOVERY.md) covers verified email, SMTP, local testing, and recovery when the registered mailbox is unavailable.
 
-Business records retain their UUIDs for internal links. The application also displays searchable Payment, Sale, Purchase, Shipment, Expense, Customer and Supplier numbers; provider transaction references remain separate. Release 28 requires the reviewed PostgreSQL migrations to be applied explicitly in order from the database current version, after a verified backup. Upgrade version 26 databases using `scripts/migrations/postgres/v26-to-v27-business-reference-numbers.sql` followed by `scripts/migrations/postgres/v27-to-v28-view-owner-permissions.sql`. Fresh installations using `scripts/migrations/postgres/baseline-v27-clean-install.sql` must also apply `scripts/migrations/postgres/v27-to-v28-view-owner-permissions.sql`. Application startup does not migrate the schema.
+Business records retain their UUIDs for internal links. The application also displays searchable Payment, Sale, Purchase, Shipment, Expense, Customer and Supplier numbers; provider transaction references remain separate. Release 29 requires the reviewed PostgreSQL migrations to be applied explicitly in order from the database current version, after a verified backup. Upgrade version 26 databases using `v26-to-v27-business-reference-numbers.sql`, `v27-to-v28-view-owner-permissions.sql`, then `v28-to-v29-secure-account-registration.sql`. Fresh installations using the v27 baseline must apply the v27→v28 and v28→v29 migrations. Application startup does not migrate the schema. See [version 29 account-registration rollout](scripts/migrations/postgres/ACCOUNT_REGISTRATION_V29_ROLLOUT.md).
 
 ## Verify
 

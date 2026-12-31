@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/backend/auth/auth-utils', () => ({
+  businessRoute: <Context>(handler: (request: NextRequest, actor: string, context: Context) => unknown) =>
+    (request: NextRequest, context: Context) => handler(request, 'api-test-owner', context),
   ownerRoute: <Context>(handler: (request: NextRequest, actor: string, context: Context) => unknown) =>
     (request: NextRequest, context: Context) => handler(request, 'api-test-owner', context),
 }));

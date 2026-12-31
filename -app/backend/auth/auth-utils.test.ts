@@ -9,7 +9,7 @@ vi.mock('../database/data-store', () => ({
   dataStore: { getUserById: user },
 }));
 
-import { ownerRoute } from './auth-utils';
+import { businessRoute, ownerRoute } from './auth-utils';
 
 beforeEach(() => { session.mockReset(); user.mockReset(); });
 
@@ -19,7 +19,7 @@ test('owner routes reject missing sessions and recheck the stored role', async (
   const route = ownerRoute(handler);
   session.mockResolvedValueOnce(null).mockResolvedValue({ user: { id: 'u', role: 'admin' } });
   expect((await route(request, undefined)).status).toBe(403);
-  user.mockReturnValueOnce({ id: 'u', role: 'employee' }).mockReturnValueOnce({ id: 'u', role: 'admin' });
+  user.mockReturnValueOnce({ id: 'u', role: 'employee', status: 'active' }).mockReturnValueOnce({ id: 'u', role: 'admin', status: 'active' });
   expect((await route(request, undefined)).status).toBe(403);
   expect(handler).not.toHaveBeenCalled();
   expect(await (await route(request, undefined)).json()).toEqual({ actor: 'u' });
@@ -50,7 +50,7 @@ test('PostgreSQL schema mismatches return an actionable service-unavailable resp
 
 test('unexpected request failures log a safe error code without the error message', async () => {
   session.mockResolvedValue({ user: { id: 'u' } });
-  user.mockReturnValue({ id: 'u', role: 'admin' });
+  user.mockReturnValue({ id: 'u', role: 'admin', status: 'active' });
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
   const response = await ownerRoute(() => {
     throw Object.assign(new Error('sensitive database detail'), { code: '42P01' });
@@ -60,4 +60,30 @@ test('unexpected request failures log a safe error code without the error messag
   expect(log).toHaveBeenCalledWith(expect.stringContaining('"error_code":"42P01"'));
   expect(log.mock.calls[0][0]).not.toContain('sensitive database detail');
   log.mockRestore();
+});
+
+test('business routes allow active employees and administrators only', async () => {
+  const request = new NextRequest('http://localhost/api/dashboard');
+  const handler = vi.fn((_request, actor: string) => ({ actor }));
+  session.mockResolvedValue({ user: { id: 'u', role: 'employee' } });
+  user.mockReturnValueOnce({ id: 'u', role: 'employee', status: 'pending' })
+    .mockReturnValueOnce({ id: 'u', role: 'employee', status: 'deactivated' })
+    .mockReturnValueOnce({ id: 'u', role: 'employee', status: 'active' })
+    .mockReturnValueOnce({ id: 'u', role: 'admin', status: 'active' });
+
+  const route = businessRoute(handler);
+  expect((await route(request, undefined)).status).toBe(403);
+  expect((await route(request, undefined)).status).toBe(403);
+  expect(await (await route(request, undefined)).json()).toEqual({ actor: 'u' });
+  expect(await (await route(request, undefined)).json()).toEqual({ actor: 'u' });
+  expect(handler).toHaveBeenCalledTimes(2);
+});
+
+test('owner routes reject employee sessions even when the account is active', async () => {
+  session.mockResolvedValue({ user: { id: 'u', role: 'employee' } });
+  user.mockReturnValue({ id: 'u', role: 'employee', status: 'active' });
+  const response = await ownerRoute(() => ({ secret: 'admin-only' }))(
+    new NextRequest('http://localhost/api/settings'), undefined);
+  expect(response.status).toBe(403);
+  expect(await response.json()).not.toHaveProperty('secret');
 });

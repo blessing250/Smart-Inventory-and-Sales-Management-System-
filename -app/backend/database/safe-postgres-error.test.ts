@@ -76,3 +76,8 @@ test('returns only bounded allowlisted metadata for malformed errors', () => {
   expect(safePostgresErrorDetails({ code: '42601', position: '23' }))
     .toEqual({ code: '42601', position: '23', category: 'query_error' });
 });
+
+test('preserves the controlled internal schema mismatch marker', () => {
+  expect(safePostgresErrorDetails({ code: 'BIZFLOW_SCHEMA' }))
+    .toEqual({ code: 'BIZFLOW_SCHEMA', category: 'schema_mismatch' });
+});
