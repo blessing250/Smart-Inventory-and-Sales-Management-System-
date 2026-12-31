@@ -1,121 +1,102 @@
 import bcrypt from 'bcryptjs';
 import { afterEach, expect, test, vi } from 'vitest';
-import { authorizeCredentials, type OwnerProvisioningEnvironment } from './auth-options';
-import type { DataStore } from '../database/data-store';
+import { authorizeCredentials } from './auth-options';
+import { DataStore } from '../database/data-store';
+import type { BusinessDatabase } from '../database/business-db';
+import { postgresErrorFromWorkerPayload } from '../database/postgres-db';
+import { safePostgresErrorDetails } from '../database/safe-postgres-error.mjs';
+import type { User } from '../../shared/types/inventory';
 
 const ownerEmail = 'owner@example.test';
-const initialPassword = 'initial-owner-password';
-const validCredentials = { email: ownerEmail, password: initialPassword };
+const password = 'testing-password-12';
 
-function makeStore() {
-  let owner: ReturnType<DataStore['getUserByEmail']>;
-  const store = {
-    getUserByEmail: vi.fn(() => owner),
-    provisionOwner: vi.fn((name: string, email: string, password: string) => {
-      owner = {
-        id: 'owner-id', email, name, role: 'admin', password_hash: bcrypt.hashSync(password, 4),
-      } as NonNullable<ReturnType<DataStore['getUserByEmail']>>;
-      return owner.id;
-    }),
+function activeUser(role: User['role'] = 'admin', status: User['status'] = 'active'): User {
+  return {
+    id: `${role}-id`, name: role === 'admin' ? 'Owner' : 'Employee', email: ownerEmail,
+    password_hash: bcrypt.hashSync(password, 4), role, status, approved_by: null, approved_at: null,
+    status_changed_by: null, status_changed_at: null, security_version: 0, created_at: '2026-12-31T00:00:00.000Z',
   };
-  return { store, setOwner: (value: ReturnType<DataStore['getUserByEmail']>) => { owner = value; } };
 }
 
-function dependencies(store: ReturnType<typeof makeStore>['store'], environment: OwnerProvisioningEnvironment = {}) {
-  return { store: store as unknown as Pick<DataStore, 'getUserByEmail' | 'provisionOwner'>, environment, logger: { info: vi.fn(), error: vi.fn() } };
+function dependencies(user?: User) {
+  const logger = { info: vi.fn(), error: vi.fn() };
+  return {
+    dependencies: {
+      store: { getUserByEmail: vi.fn(() => user) },
+      logger,
+    },
+    logger,
+  };
 }
 
-function loggedEvents(logger: ReturnType<typeof dependencies>['logger']) {
+function events(logger: ReturnType<typeof dependencies>['logger']) {
   return [...logger.info.mock.calls, ...logger.error.mock.calls]
     .map(([line]) => JSON.parse(line as string) as Record<string, unknown>);
 }
 
 afterEach(() => vi.restoreAllMocks());
 
-test('provisions the initial owner and returns the admin identity after verification', async () => {
-  const { store } = makeStore();
-  const deps = dependencies(store, { BIZFLOW_OWNER_EMAIL: ownerEmail, BIZFLOW_OWNER_PASSWORD: initialPassword });
+test('authenticates an active administrator with bcrypt verification', async () => {
+  const setup = dependencies(activeUser());
+  const user = await authorizeCredentials({ email: ownerEmail, password }, setup.dependencies);
 
-  const user = await authorizeCredentials(validCredentials, deps);
-
-  expect(user).toMatchObject({ id: 'owner-id', email: ownerEmail, role: 'admin' });
-  expect(store.provisionOwner).toHaveBeenCalledOnce();
-  expect(loggedEvents(deps.logger).map(event => event.event)).toEqual([
-    'auth.owner_provisioning_started', 'auth.owner_provisioning_succeeded',
-  ]);
-  expect(JSON.stringify(loggedEvents(deps.logger))).not.toContain(initialPassword);
+  expect(user).toMatchObject({ id: 'admin-id', email: ownerEmail, role: 'admin' });
+  expect(events(setup.logger)).toEqual([]);
 });
 
-test('reports missing owner email configuration without disclosing submitted email', async () => {
-  const { store } = makeStore();
-  const deps = dependencies(store);
+test('authenticates an approved active employee with bcrypt verification', async () => {
+  const setup = dependencies(activeUser('employee'));
+  const user = await authorizeCredentials({ email: ownerEmail, password }, setup.dependencies);
 
-  expect(await authorizeCredentials(validCredentials, deps)).toBeNull();
-  expect(loggedEvents(deps.logger).map(event => event.event)).toContain('auth.owner_email_config_missing');
-  expect(JSON.stringify(loggedEvents(deps.logger))).not.toContain(ownerEmail);
+  expect(user).toMatchObject({ id: 'employee-id', email: ownerEmail, role: 'employee' });
 });
 
-test('reports when submitted email does not match the configured owner', async () => {
-  const { store } = makeStore();
-  const deps = dependencies(store, { BIZFLOW_OWNER_EMAIL: ownerEmail, BIZFLOW_OWNER_PASSWORD: initialPassword });
-
-  expect(await authorizeCredentials({ email: 'other@example.test', password: initialPassword }, deps)).toBeNull();
-  expect(loggedEvents(deps.logger).map(event => event.event)).toContain('auth.owner_email_mismatch');
-  expect(store.provisionOwner).not.toHaveBeenCalled();
+test.each(['pending', 'rejected', 'deactivated'] as const)('%s accounts cannot sign in', async status => {
+  const setup = dependencies(activeUser('employee', status));
+  expect(await authorizeCredentials({ email: ownerEmail, password }, setup.dependencies)).toBeNull();
 });
 
-test('reports missing and invalid-length owner password configuration', async () => {
-  const { store } = makeStore();
-  const missing = dependencies(store, { BIZFLOW_OWNER_EMAIL: ownerEmail });
-  expect(await authorizeCredentials(validCredentials, missing)).toBeNull();
-  expect(loggedEvents(missing.logger).map(event => event.event)).toContain('auth.owner_password_config_missing');
-
-  const invalid = dependencies(store, { BIZFLOW_OWNER_EMAIL: ownerEmail, BIZFLOW_OWNER_PASSWORD: 'short' });
-  expect(await authorizeCredentials(validCredentials, invalid)).toBeNull();
-  expect(loggedEvents(invalid.logger).map(event => event.event)).toContain('auth.owner_password_config_invalid_length');
-  expect(store.provisionOwner).not.toHaveBeenCalled();
+test('keeps a missing account on the generic credential-failure path without owner password configuration', async () => {
+  const setup = dependencies();
+  expect(await authorizeCredentials({ email: ownerEmail, password }, setup.dependencies)).toBeNull();
+  expect(events(setup.logger)).toEqual([]);
 });
 
-test('keeps an incorrect initial password on the generic authentication-failure path', async () => {
-  const { store } = makeStore();
-  const deps = dependencies(store, { BIZFLOW_OWNER_EMAIL: ownerEmail, BIZFLOW_OWNER_PASSWORD: initialPassword });
-
-  expect(await authorizeCredentials({ email: ownerEmail, password: 'wrong-owner-password' }, deps)).toBeNull();
-  expect(store.provisionOwner).not.toHaveBeenCalled();
-  expect(loggedEvents(deps.logger)).toEqual([]);
-});
-
-test('logs allowlisted PostgreSQL metadata when owner provisioning fails', async () => {
-  const { store } = makeStore();
-  const sensitive = 'pg-secret-credential';
-  store.provisionOwner.mockImplementation(() => {
-    throw Object.assign(new Error('database write failed'), {
-      code: '23505', position: '88',
-      message: `duplicate key Key (email)=(${ownerEmail}); password=${sensitive}; postgresql://user:${sensitive}@db.example.test/bizflow`,
-    });
-  });
-  const deps = dependencies(store, { BIZFLOW_OWNER_EMAIL: ownerEmail, BIZFLOW_OWNER_PASSWORD: initialPassword });
-
-  expect(await authorizeCredentials(validCredentials, deps)).toBeNull();
-  const events = loggedEvents(deps.logger);
-  const failed = events.find(event => event.event === 'auth.owner_provisioning_failed');
-  expect(failed).toMatchObject({ code: '23505', position: '88', category: 'constraint_error' });
-  expect(JSON.stringify(events)).not.toContain(sensitive);
-  expect(JSON.stringify(events)).not.toContain(ownerEmail);
-  expect(JSON.stringify(events)).not.toContain('postgresql://');
-});
-
-test('keeps database lookup failures generic to the caller while logging safe details', async () => {
-  const { store } = makeStore();
-  store.getUserByEmail.mockImplementation(() => {
+test('keeps database failures generic to the caller while logging allowlisted PostgreSQL metadata', async () => {
+  const setup = dependencies();
+  setup.dependencies.store.getUserByEmail.mockImplementation(() => {
     throw Object.assign(new Error('PostgreSQL database request failed.'), {
-      code: '42P01', databaseDiagnosticMessage: 'relation "bizflow_stage.users" does not exist',
+      code: '42P01', position: '71', detail: 'sensitive database details',
     });
   });
-  const deps = dependencies(store);
 
-  expect(await authorizeCredentials(validCredentials, deps)).toBeNull();
-  expect(loggedEvents(deps.logger)).toContainEqual(expect.objectContaining({
-    event: 'auth.credentials_check_failed', code: '42P01', category: 'query_error',
+  expect(await authorizeCredentials({ email: ownerEmail, password }, setup.dependencies)).toBeNull();
+  expect(events(setup.logger)).toContainEqual(expect.objectContaining({
+    event: 'auth.credentials_check_failed', code: '42P01', position: '71', category: 'query_error',
   }));
+  expect(JSON.stringify(events(setup.logger))).not.toContain('sensitive database details');
+  expect(JSON.stringify(events(setup.logger))).not.toContain(ownerEmail);
+  expect(JSON.stringify(events(setup.logger))).not.toContain(password);
+});
+
+test('preserves worker SQLSTATE and position through PostgresDatabase and DataStore into auth logs', async () => {
+  const workerError = Object.assign(new Error('server detail must not be forwarded'), {
+    code: '23505', position: '91', detail: 'Failing row contains ($2b$12$simulated-password-hash)',
+  });
+  const workerPayload = safePostgresErrorDetails(workerError);
+  const reconstructedError = postgresErrorFromWorkerPayload(workerPayload);
+  const database = { prepare: () => ({ get: () => { throw reconstructedError; } }) } as unknown as BusinessDatabase;
+  const store = new DataStore(() => database);
+  const setup = dependencies();
+  const storeDependencies = { store, logger: setup.logger };
+
+  expect(await authorizeCredentials({ email: ownerEmail, password }, storeDependencies)).toBeNull();
+  expect(events(setup.logger)).toContainEqual(expect.objectContaining({
+    event: 'auth.credentials_check_failed', code: '23505', position: '91', category: 'constraint_error',
+  }));
+  const output = JSON.stringify(events(setup.logger));
+  expect(output).not.toContain('server detail must not be forwarded');
+  expect(output).not.toContain('$2b$12$simulated-password-hash');
+  expect(output).not.toContain(ownerEmail);
+  expect(output).not.toContain(password);
 });

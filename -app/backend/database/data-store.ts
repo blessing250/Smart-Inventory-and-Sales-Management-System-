@@ -98,10 +98,106 @@ export class DataStore {
   getUserByEmail(email: string) { return this.one<User>('SELECT * FROM users WHERE email = ?', email.trim()); }
   getUserById(key: string) { return this.one<User>('SELECT * FROM users WHERE id = ?', key); }
 
+  hasAdministrator() {
+    return Boolean(this.one<{ id: string }>("SELECT id FROM users WHERE role = 'admin' LIMIT 1"));
+  }
+
+  registerFirstOwner(name: string, email: string, password: string) {
+    const ownerId = id();
+    const passwordHash = bcrypt.hashSync(password, 12);
+    const normalizedEmail = email.trim().toLowerCase();
+    return this.write(() => {
+      this.db.exec("SELECT pg_advisory_xact_lock(hashtext('bizflow_owner_registration'), 0)");
+      if (this.hasAdministrator()) throw new BusinessError('Owner registration is no longer available.');
+      this.run(`INSERT INTO users
+        (id,name,email,password_hash,role,created_at,status,approved_by,approved_at,status_changed_by,status_changed_at,security_version)
+        VALUES (?,?,?,?,?,?, 'active',NULL,NULL,NULL,NULL,0)`,
+      ownerId, name.trim(), normalizedEmail, passwordHash, 'admin', now());
+      this.audit(ownerId, 'owner.registered', ownerId);
+      return { id: ownerId, name: name.trim(), email: normalizedEmail, role: 'admin' as const, status: 'active' as const };
+    });
+  }
+
+  registerEmployee(name: string, email: string, password: string) {
+    const employeeId = id();
+    const passwordHash = bcrypt.hashSync(password, 12);
+    const normalizedEmail = email.trim().toLowerCase();
+    return this.write(() => {
+      this.run(`INSERT INTO users
+        (id,name,email,password_hash,role,created_at,status,approved_by,approved_at,status_changed_by,status_changed_at,security_version)
+        VALUES (?,?,?,?,?,?, 'pending',NULL,NULL,NULL,NULL,0)`,
+      employeeId, name.trim(), normalizedEmail, passwordHash, 'employee', now());
+      this.audit(employeeId, 'employee.registered', employeeId);
+      return { id: employeeId, name: name.trim(), email: normalizedEmail, role: 'employee' as const, status: 'pending' as const };
+    });
+  }
+
+  getEmployeeAccounts() {
+    return this.all<Pick<User, 'id' | 'name' | 'email' | 'role' | 'status' | 'approved_by' | 'approved_at' | 'status_changed_by' | 'status_changed_at' | 'created_at'>>(
+      `SELECT id,name,email,role,status,approved_by,approved_at,status_changed_by,status_changed_at,created_at
+       FROM users WHERE role='employee' ORDER BY
+       CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 WHEN 'deactivated' THEN 2 ELSE 3 END, created_at DESC, id`);
+  }
+
+  approveEmployee(employeeId: string, actor: string) {
+    return this.changeEmployeeStatus(employeeId, actor, 'pending', 'active', 'employee.approved', true);
+  }
+
+  rejectEmployee(employeeId: string, actor: string) {
+    return this.changeEmployeeStatus(employeeId, actor, 'pending', 'rejected', 'employee.rejected');
+  }
+
+  deactivateEmployee(employeeId: string, actor: string) {
+    return this.changeEmployeeStatus(employeeId, actor, 'active', 'deactivated', 'employee.deactivated');
+  }
+
+  reactivateEmployee(employeeId: string, actor: string) {
+    return this.changeEmployeeStatus(employeeId, actor, 'deactivated', 'active', 'employee.reactivated');
+  }
+
+  private changeEmployeeStatus(employeeId: string, actor: string,
+    expected: User['status'], next: User['status'], action: string, approval = false) {
+    return this.write(() => {
+      const employee = this.one<{ id: string; role: string; status: User['status'] }>(
+        'SELECT id,role,status FROM users WHERE id=? FOR UPDATE', employeeId);
+      if (!employee || employee.role !== 'employee' || employee.status !== expected) {
+        throw new BusinessError('This employee account can no longer be changed in that way.');
+      }
+      const timestamp = now();
+      if (approval) {
+        this.run(`UPDATE users SET status=?,approved_by=?,approved_at=?,status_changed_by=?,status_changed_at=?,security_version=security_version+1
+          WHERE id=? AND role='employee' AND status=?`, next, actor, timestamp, actor, timestamp, employeeId, expected);
+      } else {
+        this.run(`UPDATE users SET status=?,status_changed_by=?,status_changed_at=?,security_version=security_version+1
+          WHERE id=? AND role='employee' AND status=?`, next, actor, timestamp, employeeId, expected);
+      }
+      this.audit(actor, action, employeeId);
+      return { id: employeeId, status: next };
+    });
+  }
+
+  consumeRegistrationRateLimit(bucketKey: string, limit: number, windowMs: number, timestamp = Date.now()) {
+    if (!/^[a-f0-9]{64}$/.test(bucketKey) || !Number.isInteger(limit) || limit < 1 ||
+        !Number.isSafeInteger(windowMs) || windowMs < 1000 || !Number.isSafeInteger(timestamp)) {
+      throw new Error('Invalid registration rate-limit input.');
+    }
+    return this.write(() => {
+      this.run('DELETE FROM registration_rate_limits WHERE window_started_ms < ?', timestamp - 86_400_000);
+      const row = this.one<{ attempts: number; window_started_ms: number }>(`INSERT INTO registration_rate_limits
+        (bucket_key,attempts,window_started_ms) VALUES (?,1,?)
+        ON CONFLICT(bucket_key) DO UPDATE SET
+          attempts=CASE WHEN registration_rate_limits.window_started_ms + ? <= ? THEN 1 ELSE registration_rate_limits.attempts + 1 END,
+          window_started_ms=CASE WHEN registration_rate_limits.window_started_ms + ? <= ? THEN ? ELSE registration_rate_limits.window_started_ms END
+        RETURNING attempts,window_started_ms`, bucketKey, timestamp, windowMs, timestamp, windowMs, timestamp, timestamp);
+      if (!row || row.attempts <= limit) return 0;
+      return Math.max(1, Math.ceil((row.window_started_ms + windowMs - timestamp) / 1000));
+    });
+  }
+
   savePasswordReset(owner: User, tokenHash: string, expiresAt: number) {
     return this.write(() => {
       const current = this.getUserById(owner.id);
-      if (current?.role !== 'admin' || current.email !== owner.email || current.password_hash !== owner.password_hash) return false;
+      if (current?.role !== 'admin' || current.status !== 'active' || current.email !== owner.email || current.password_hash !== owner.password_hash) return false;
       if (this.one('SELECT 1 FROM password_resets WHERE owner_id=? AND expires_at>?', owner.id, expiresAt - 60_000)) return false;
       this.run(`INSERT INTO password_resets (owner_id,token_hash,expires_at) VALUES (?,?,?)
         ON CONFLICT(owner_id) DO UPDATE SET token_hash=excluded.token_hash,expires_at=excluded.expires_at`,
@@ -116,7 +212,7 @@ export class DataStore {
 
   getPasswordReset(tokenHash: string, time: number) {
     return this.one<User>(`SELECT u.* FROM password_resets r JOIN users u ON u.id=r.owner_id
-      WHERE r.token_hash=? AND r.expires_at>? AND u.role='admin'`, tokenHash, time);
+      WHERE r.token_hash=? AND r.expires_at>? AND u.role='admin' AND u.status='active'`, tokenHash, time);
   }
 
   resetOwnerPassword(tokenHash: string, passwordHash: string) {
@@ -155,13 +251,16 @@ export class DataStore {
   }
 
   updateOwner(input: { name: string; email: string; current: string; password?: string }, actor: string) {
+    const normalizedEmail = input.email.trim().toLowerCase();
     const user = this.getUserById(actor);
-    if (!user || !bcrypt.compareSync(input.current, user.password_hash)) throw new BusinessError('The current password is incorrect.');
+    if (!user || user.role !== 'admin' || user.status !== 'active' || !bcrypt.compareSync(input.current, user.password_hash)) {
+      throw new BusinessError('The current password is incorrect.');
+    }
     const hash = input.password ? bcrypt.hashSync(input.password, 12) : user.password_hash;
     return this.write(() => {
       if (this.getUserById(actor)?.password_hash !== user.password_hash) throw new BusinessError('The owner account changed. Please retry.');
-      this.run('UPDATE users SET name = ?, email = ?, password_hash = ? WHERE id = ?', input.name, input.email, hash, actor);
-      if (hash !== user.password_hash || input.email !== user.email) {
+      this.run('UPDATE users SET name = ?, email = ?, password_hash = ? WHERE id = ?', input.name, normalizedEmail, hash, actor);
+      if (hash !== user.password_hash || normalizedEmail !== user.email) {
         this.run('DELETE FROM password_resets WHERE owner_id=?', actor);
       }
       this.audit(actor, 'owner.updated', actor);
@@ -243,13 +342,7 @@ export class DataStore {
   }
 
   provisionOwner(name: string, email: string, password: string) {
-    return this.write(() => {
-      if (this.one('SELECT id FROM users LIMIT 1')) throw new BusinessError('An owner is already configured.');
-      const owner = id();
-      this.run('INSERT INTO users VALUES (?, ?, ?, ?, ?, ?)', owner, name, email.trim(), bcrypt.hashSync(password, 12), 'admin', now());
-      this.audit(owner, 'owner.provisioned', owner);
-      return owner;
-    });
+    return this.registerFirstOwner(name, email, password).id;
   }
 
   getProducts(limit?: number) {

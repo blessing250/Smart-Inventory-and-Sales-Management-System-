@@ -1,5 +1,5 @@
-﻿import { dataStore } from '@/backend/database/data-store';
-import { ownerRoute, parse } from '@/backend/auth/auth-utils';
+import { dataStore } from '@/backend/database/data-store';
+import { businessRoute, parse } from '@/backend/auth/auth-utils';
 import { z } from 'zod';
 import { line, method, money } from '@/shared/validation/business-input';
 const sale = z.object({ customer_name: z.string().trim().max(200).nullish(), payment_method: method,
@@ -13,9 +13,9 @@ const sale = z.object({ customer_name: z.string().trim().max(200).nullish(), pay
   customer_id: z.string().min(1).optional(),
   items: z.array(line.extend({ unit_discount: money.optional() })).min(1).max(100) })
   .refine(input => !input.payments || (!!input.request_key && input.paid_amount === undefined), 'Mixed checkout requires a retry key and individual payment amounts.');
-export const GET = ownerRoute(request => request.nextUrl.searchParams.get('view') === 'open'
+export const GET = businessRoute(request => request.nextUrl.searchParams.get('view') === 'open'
   ? dataStore.getOpenSales() : dataStore.getSales());
-export const POST = ownerRoute(async (request, actor) => {
+export const POST = businessRoute(async (request, actor) => {
   const input = await parse(request, sale);
   return dataStore.createSale(input.customer_name ?? null, input.payment_method, input.items, actor, input.paid_amount, input.channel, input.request_key, input.customer_id, input.payments);
 });

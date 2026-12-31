@@ -24,9 +24,6 @@ Required production variables (Vercel encrypted environment settings only):
 | `BIZFLOW_POSTGRES_SCHEMA` | `bizflow_stage` |
 | `NEXTAUTH_URL` | Canonical public HTTPS origin, no path/query/fragment |
 | `NEXTAUTH_SECRET` | Random secret of at least 32 characters; independent from staging |
-| `BIZFLOW_OWNER_NAME` | Initial owner name; only needed for first owner provisioning |
-| `BIZFLOW_OWNER_EMAIL` | Initial owner identity and verified recovery mailbox |
-| `BIZFLOW_OWNER_PASSWORD` | Strong one-time initial password. Remove after owner signs in and DB confirms owner exists. |
 | `APP_FRONTEND_URL` | Canonical HTTPS origin for recovery URLs |
 | `BIZFLOW_VERIFIED_RECOVERY_EMAIL` | Verified address used by recovery controls |
 | `BIZFLOW_RECOVERY_TRANSPORT` | `smtp` |
@@ -40,7 +37,7 @@ Do not set `BIZFLOW_TEST_POSTGRES_URL`, `BIZFLOW_TEST_POSTGRES_SCHEMA`, `BIZFLOW
 ## Before deployment
 
 - [ ] Production DB is confirmed empty; use the fresh-install runbook and apply baseline exactly once.
-- [ ] Schema marker is exactly one row at version 27; owner/grants and app marker protections verified.
+- [ ] Schema marker is exactly one row at version 29; owner/grants and app marker protections verified.
 - [ ] Production backup/PITR policy configured, initial backup taken, and restore tested into a separate DB.
 - [ ] Object-storage implementation and bucket credentials exist if production storage is required. Current code stores images and receipts in PostgreSQL.
 - [ ] SMTP verification succeeds from staging and reset mail links use canonical HTTPS.
@@ -63,7 +60,7 @@ Do not set `BIZFLOW_TEST_POSTGRES_URL`, `BIZFLOW_TEST_POSTGRES_SCHEMA`, `BIZFLOW
 - [ ] Owner approval and maintenance window.
 - [ ] Deployment is promoted only after the tested staging commit and database baseline identity are confirmed.
 - [ ] `/api/health/live` and `/api/health/ready` pass; login succeeds; one synthetic create/read/reversal test reconciles; no real financial entry is used for smoke testing.
-- [ ] Remove `BIZFLOW_OWNER_PASSWORD` after initial owner setup; rotate temporary credentials.
+- [ ] First owner registration closes after owner creation; employee registration stays pending until approved.
 - [ ] Confirm alerts for failed recovery, API 5xx, connection counts, database storage, backup failure/staleness, and restore objective.
 - [ ] Record release, DB version, backup identifiers, provider/region, approver and acceptance results.
 

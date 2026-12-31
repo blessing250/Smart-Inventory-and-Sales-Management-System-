@@ -1,6 +1,6 @@
 # Owner account recovery
 
-The recovery email must match the owner account registered in PostgreSQL. `BIZFLOW_OWNER_EMAIL` is an initial provisioning setting. An authorized operator verifies control of the registered mailbox before setting `BIZFLOW_VERIFIED_RECOVERY_EMAIL`. Reverify it after any account-email change.
+The recovery email must match the owner account registered in PostgreSQL. The owner registers through `/register/owner`; no owner email or password bootstrap environment variables are used. An authorized operator verifies control of the registered mailbox before setting `BIZFLOW_VERIFIED_RECOVERY_EMAIL`. Reverify it after any account-email change.
 
 ## Configure and validate SMTP
 

@@ -1,10 +1,10 @@
-import { ownerRoute, parse } from '@/backend/auth/auth-utils';
+import { businessRoute, parse } from '@/backend/auth/auth-utils';
 import { BusinessError, dataStore } from '@/backend/database/data-store';
 import { expenseFilters, expenseInput } from '@/shared/validation/expense-input';
 import { receiptForm } from '@/backend/http/expense-receipt-request';
 
-export const GET = ownerRoute(request => dataStore.getExpenses(expenseFilters.parse(Object.fromEntries(request.nextUrl.searchParams))));
-export const POST = ownerRoute(async (request, actor) => {
+export const GET = businessRoute(request => dataStore.getExpenses(expenseFilters.parse(Object.fromEntries(request.nextUrl.searchParams))));
+export const POST = businessRoute(async (request, actor) => {
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('multipart/form-data')) {
     return dataStore.recordExpense(await parse(request, expenseInput), actor);
   }

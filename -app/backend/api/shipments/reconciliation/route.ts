@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ownerRoute, parse } from '@/backend/auth/auth-utils';
+import { businessRoute, parse } from '@/backend/auth/auth-utils';
 import { money, quantity } from '@/shared/validation/business-input';
 import { dataStore } from '@/backend/database/data-store';
 
@@ -19,5 +19,5 @@ const command = z.discriminatedUnion('action', [
   detail.extend({ action: z.literal('reverse'), resolution: key }),
 ]);
 
-export const GET = ownerRoute(request => dataStore.getDiscrepancies(request.nextUrl.searchParams.get('shipment') ?? undefined));
-export const POST = ownerRoute(async (request, actor) => dataStore.resolveDiscrepancy(await parse(request, command), actor));
+export const GET = businessRoute(request => dataStore.getDiscrepancies(request.nextUrl.searchParams.get('shipment') ?? undefined));
+export const POST = businessRoute(async (request, actor) => dataStore.resolveDiscrepancy(await parse(request, command), actor));

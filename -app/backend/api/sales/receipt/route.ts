@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
-import { ownerRoute } from '@/backend/auth/auth-utils';
+import { businessRoute } from '@/backend/auth/auth-utils';
 import { formatRwf } from '@/shared/finance/currency';
 import { dataStore } from '@/backend/database/data-store';
 import { businessPdf } from '@/backend/reports/business-pdf';
 
-export const GET = ownerRoute(request => {
+export const GET = businessRoute(request => {
   const sale = dataStore.getSaleReceipt(request.nextUrl.searchParams.get('id') ?? '');
   if (!sale) return NextResponse.json({ error: 'Sale was not found.' }, { status: 404 });
   const settings = dataStore.getSettings();

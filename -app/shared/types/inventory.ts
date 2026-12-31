@@ -5,6 +5,12 @@ export interface User {
   email: string;
   password_hash: string;
   role: 'admin' | 'employee';
+  status: 'active' | 'pending' | 'rejected' | 'deactivated';
+  approved_by: string | null;
+  approved_at: string | null;
+  status_changed_by: string | null;
+  status_changed_at: string | null;
+  security_version: number;
   created_at: string;
 }
 
